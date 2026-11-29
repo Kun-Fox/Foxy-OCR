@@ -175,6 +175,9 @@ class MainWindow(QMainWindow):
         m_page = mb.addMenu("页面")
         for a in (act_confirm, act_redo, act_note, act_edit, act_addbox):
             m_page.addAction(a)
+        act_redo_book = QAction("重跑整本 OCR…", self)
+        act_redo_book.triggered.connect(self.redo_book)
+        m_page.addAction(act_redo_book)
 
         m_lib = mb.addMenu("字库")
         for a in (act_lib, act_sim, self.act_autolib):
@@ -299,10 +302,20 @@ class MainWindow(QMainWindow):
     def reload_tree(self) -> None:
         self.tree.blockSignals(True)
         self.tree.clear()
+        groups: dict[str, QTreeWidgetItem] = {}
         for b in db.books():
+            gkey = f"{b['year'] or '年份未知'} 年"
+            if b["term"]:
+                gkey += f" · {b['term']}"
+            gi = groups.get(gkey)
+            if gi is None:
+                gi = QTreeWidgetItem([gkey])
+                gi.setData(0, Qt.UserRole, ("group", gkey))
+                self.tree.addTopLevelItem(gi)
+                groups[gkey] = gi
             it = QTreeWidgetItem([f"{b['title']}（{db.one('SELECT COUNT(*) c FROM pages WHERE book_id=?', (b['id'],))['c']} 页）"])
             it.setData(0, Qt.UserRole, ("book", b["id"]))
-            self.tree.addTopLevelItem(it)
+            gi.addChild(it)
             for p in db.pages_of(b["id"]):
                 mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
                 if p["star"]:
@@ -312,6 +325,7 @@ class MainWindow(QMainWindow):
                 ch = QTreeWidgetItem([label])
                 ch.setData(0, Qt.UserRole, ("page", p["id"]))
                 it.addChild(ch)
+        self.tree.expandAll()
         self.tree.blockSignals(False)
 
     def on_tree_select(self, cur, prev) -> None:
@@ -669,20 +683,22 @@ class MainWindow(QMainWindow):
 
     def sync_tree(self, pid: str) -> None:
         self.tree.blockSignals(True)
-        it = self.tree.invisibleRootItem()
-        found = None
-        for i in range(it.childCount()):
-            book = it.child(i)
-            for j in range(book.childCount()):
-                ch = book.child(j)
-                if ch.data(0, Qt.UserRole) == ("page", pid):
-                    found = ch
-                    break
-            if found:
-                break
+        found = self._find_item(self.tree.invisibleRootItem(), ("page", pid))
         if found:
             self.tree.setCurrentItem(found)
+            self.tree.scrollToItem(found)
         self.tree.blockSignals(False)
+
+    def _find_item(self, parent: QTreeWidgetItem, role) -> QTreeWidgetItem | None:
+        """在树里递归找 data(0)==role 的节点（书目分组后层级不再是两层）。"""
+        for i in range(parent.childCount()):
+            ch = parent.child(i)
+            if ch.data(0, Qt.UserRole) == role:
+                return ch
+            got = self._find_item(ch, role)
+            if got:
+                return got
+        return None
 
     def on_lib_click(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.UserRole)
@@ -1023,8 +1039,10 @@ class MainWindow(QMainWindow):
         if not ok or not title.strip():
             return
         year, ok2 = QInputDialog.getInt(self, "年份", "年份（可留 0 表示未知）", 0, 0, 2100)
+        term, ok3 = QInputDialog.getText(self, "学期", "学期 / 阶段（可留空，如：高三上）")
         db.add_book(title.strip(), seq=db.one("SELECT COUNT(*) c FROM books")["c"] + 1,
-                    year=year if (ok2 and year) else None)
+                    year=year if (ok2 and year) else None,
+                    term=term.strip() if (ok3 and term.strip()) else "")
         self.reload_tree()
 
     def import_images(self) -> None:
@@ -1074,6 +1092,33 @@ class MainWindow(QMainWindow):
         dlg.canceled.connect(worker.terminate)
         worker.start()
         dlg.exec()
+
+    def redo_book(self) -> None:
+        """整本重跑 OCR：换模型或提示词后批量刷新用。"""
+        if not self.cur_page:
+            return
+        pages = db.pages_of(self.cur_page["book_id"])
+        if QMessageBox.question(self, "重跑整本", f"会覆盖这 {len(pages)} 页的文本与框，继续？") != QMessageBox.Yes:
+            return
+        dlg = QProgressDialog("准备中…", "停止", 0, len(pages), self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        stopped = {"v": False}
+        dlg.canceled.connect(lambda: stopped.__setitem__("v", True))
+        for i, p in enumerate(pages):
+            if stopped["v"]:
+                break
+            dlg.setValue(i)
+            dlg.setLabelText(f"第 {p['page_no']} 页…（{i + 1}/{len(pages)}）")
+            QApplication.processEvents()
+            try:
+                pipeline.redo_ocr(p["id"])
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "这一页失败了", f"第 {p['page_no']} 页：{e}")
+        dlg.close()
+        self.load_page(self.cur_page["id"])
+        self.reload_tree()
+        self.status.setText("整本重跑结束" if not stopped["v"] else "已停止")
 
     def redo_ocr(self) -> None:
         if not self.cur_page:
