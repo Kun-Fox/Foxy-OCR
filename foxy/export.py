@@ -55,16 +55,34 @@ def _titles(book_id: str):
         yield p, page, title
 
 
-def markdown_text(book: dict, merge: bool = True) -> str:
+def _fig_md(page_id: str, base: Path) -> str:
+    out = []
+    for f in db.figures_of(page_id):
+        p = Path(f["path"])
+        if not p.exists():
+            continue
+        try:
+            rel = p.relative_to(base)
+        except ValueError:
+            rel = p
+        out.append(f"![{f['note'] or '图表'}]({rel.as_posix()})")
+    return "\n\n".join(out)
+
+
+def markdown_text(book: dict, merge: bool = True, base: Path | None = None) -> str:
     parts = [f"# {book['title']}\n"]
     for p, page, title in _titles(book["id"]):
         body = "\n\n".join(_body(page, merge))
+        figs = _fig_md(p["id"], base or Path.cwd())
+        if figs:
+            body = body + "\n\n" + figs
         parts.append(f"## {title}\n\n{body}\n")
     return "\n".join(parts)
 
 
 def write_markdown(book: dict, path: str | Path, merge: bool = True, progress=None) -> str:
     total = len(db.pages_of(book["id"]))
+    base = Path(path).resolve().parent
     out = []
     n = 0
     for p, page, title in _titles(book["id"]):
@@ -72,6 +90,9 @@ def write_markdown(book: dict, path: str | Path, merge: bool = True, progress=No
         if progress is not None:
             progress(n, total)
         body = "\n\n".join(_body(page, merge))
+        figs = _fig_md(p["id"], base)
+        if figs:
+            body = body + "\n\n" + figs
         out.append(f"## {title}\n\n{body}\n")
     Path(path).write_text(f"# {book['title']}\n\n" + "\n".join(out), encoding="utf-8")
     return str(path)
