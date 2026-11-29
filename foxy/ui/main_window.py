@@ -114,6 +114,48 @@ class MainWindow(QMainWindow):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR)))
 
+    def backup_data(self) -> None:
+        """把整个数据目录打成一个 zip，换机器或重装前先存一份。"""
+        import zipfile
+        from datetime import datetime
+        from pathlib import Path
+
+        from ..config import DATA_DIR
+
+        if not DATA_DIR.exists():
+            QMessageBox.information(self, "没有数据", "数据目录还不存在，没什么可备份的。")
+            return
+        default = f"FoxyOCR-备份-{datetime.now():%Y%m%d-%H%M}.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "备份到", str(DATA_DIR.parent / default), "Zip (*.zip)")
+        if not path:
+            return
+        target = Path(path).resolve()
+        if DATA_DIR.resolve() in target.parents:
+            QMessageBox.warning(self, "换个位置", "备份文件不能放在数据目录里面，会越压越大。")
+            return
+        # 先拍一份文件清单，避免压到一半又被自己写出来的 zip 收进去
+        files = [p for p in DATA_DIR.rglob("*") if p.is_file()]
+        total = sum(p.stat().st_size for p in files)
+        dlg = QProgressDialog("正在备份…", "取消", 0, max(1, total), self)
+        dlg.setWindowModality(Qt.WindowModal)
+        done = 0
+        try:
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+                for p in files:
+                    if dlg.wasCanceled():
+                        raise RuntimeError("已取消")
+                    z.write(p, p.relative_to(DATA_DIR.parent))
+                    done += p.stat().st_size
+                    dlg.setValue(min(done, total))
+        except Exception as e:  # noqa: BLE001
+            dlg.close()
+            target.unlink(missing_ok=True)
+            if "已取消" not in str(e):
+                QMessageBox.warning(self, "备份失败", str(e))
+            return
+        dlg.close()
+        self.status.setText(f"已备份到 {target}（{target.stat().st_size / 1048576:.0f} MB）")
+
     def _restore_last_page(self) -> None:
         """开程序就回到上次看的页，省得每次从头翻。"""
         pid = db.get_setting("last_page", "")
@@ -227,6 +269,9 @@ class MainWindow(QMainWindow):
         act_open_data = QAction("打开数据目录", self)
         act_open_data.triggered.connect(self.open_data_dir)
         m_file.addAction(act_open_data)
+        act_backup = QAction("备份数据（zip）…", self)
+        act_backup.triggered.connect(self.backup_data)
+        m_file.addAction(act_backup)
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
