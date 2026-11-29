@@ -308,7 +308,15 @@ class MainWindow(QMainWindow):
         self.tree.clear()
         groups: dict[str, QTreeWidgetItem] = {}
         for b in db.books():
-            gkey = f"{b['year'] or '年份未知'} 年"
+            pages = db.pages_of(b["id"])
+            year = b["year"]
+            if not year:
+                # 新建本子时只填了学期，年份从页面的日期里推
+                for p in pages:
+                    if p["date"]:
+                        year = p["date"][:4]
+                        break
+            gkey = f"{year or '年份未知'} 年"
             if b["term"]:
                 gkey += f" · {b['term']}"
             gi = groups.get(gkey)
@@ -351,6 +359,8 @@ class MainWindow(QMainWindow):
         img = pipeline.page_image_path(pid)
         path = str(img) if img.exists() else page["image_path"]
         self.image.set_page(path, self.chars)
+        # 窗口还没显示完时视口尺寸不准，等一拍再按宽度铺一次
+        QTimer.singleShot(60, self.image.fit_width)
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         self.text.set_page_text(text)
