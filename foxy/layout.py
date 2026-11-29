@@ -227,7 +227,7 @@ def drop_rules(ink: np.ndarray) -> np.ndarray:
     out = ink.copy()
     for i in range(1, n):
         x, y, w, h, area = stats[i]
-        if (w <= 9 and h >= 25) or (h <= 4 and w >= 40):
+        if (w <= 9 and h >= 25) or (h <= 7 and w >= 18):
             out[lab == i] = 0
     return out
 
@@ -263,6 +263,64 @@ def mask_margin_line(ink: np.ndarray, bands: list[tuple[int, int]]) -> np.ndarra
         x = int(round(coef[0] * y + coef[1]))
         out[y, max(0, x - 7):min(W, x + 8)] = 0
     return out
+
+
+def strip_rules(gray: np.ndarray, ink: np.ndarray) -> np.ndarray:
+    """把笔记本的印刷横线从笔迹里抹掉。
+
+    这些线又长又近乎水平，会把「行带」和「重心」全带到线上——本页实测框会整体
+    上移半行、正好压在横线上。用 Hough 找出长横段，画粗一点当掩码减掉。
+    """
+    H, W = ink.shape
+    edges = cv2.Canny(gray, 60, 160)
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 180, threshold=35,
+                            minLineLength=int(0.10 * W), maxLineGap=60)
+    if lines is None:
+        return ink
+    mask = np.zeros_like(ink, dtype=np.uint8)
+    hit = 0
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
+        x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
+        if abs(x2 - x1) < 0.08 * W:
+            continue
+        k = (y2 - y1) / max(1, x2 - x1)
+        if abs(k) > 0.05:      # 手写的横画斜率更大，留着
+            continue
+        cv2.line(mask, (x1, y1), (x2, y2), 1, 7)
+        hit += 1
+    if hit < 20:
+        return ink
+    out = cv2.subtract(ink.astype(np.uint8), mask)
+    # 减掉之后如果笔迹少得离谱，说明把字也当线了，宁可退回原图
+    if out.sum() < 0.5 * ink.sum():
+        return ink
+    return out.astype(np.uint8)
+
+
+def erase_rules(ink: np.ndarray) -> np.ndarray:
+    """用横向开运算找出“比任何单字横画都长”的笔画，整条抹掉。
+
+    笔记本印线会和手写字连成一个连通域，靠连通域尺寸判断不掉；开运算只看长度，
+    阈值取页宽的 6%（一个字约 2~4% 页宽），横线必然超过，字的横画不会。
+    """
+    H, W = ink.shape
+    k = max(25, int(0.06 * W))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, 1))
+    long_h = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN, kernel)
+    if long_h.sum() == 0:
+        return ink
+    # 印线很细（2~4px），手写的长横画要粗得多：把“够粗”的部分保住。
+    thick = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN,
+                             np.ones((5, 5), np.uint8))
+    thick = cv2.dilate(thick, np.ones((5, 5), np.uint8), iterations=1)
+    rules = cv2.subtract(long_h, thick)
+    if rules.sum() == 0:
+        return ink
+    rules = cv2.dilate(rules, np.ones((3, 3), np.uint8), iterations=1)
+    out = cv2.subtract(ink.astype(np.uint8), rules)
+    if out.sum() < 0.45 * ink.sum():
+        return ink
+    return out.astype(np.uint8)
 
 
 def uniform_bands(ink: np.ndarray, n: int) -> list[tuple[int, int]]:
@@ -509,6 +567,7 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
     cv2.imwrite(out_path, warped, [cv2.IMWRITE_JPEG_QUALITY, 92])
     H, W = gray.shape[:2]
     ink = _ink(gray)
+    ink = strip_rules(gray, ink)
     bands = uniform_bands(ink, len(text_lines)) if text_lines else []
     if not bands:
         bands = find_bands(ink)
@@ -530,14 +589,14 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
             "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
             "chars": [{"t": txt[i],
                        "x0": int(cells[i][0]), "x1": int(cells[i][1]),
-                       "y0": int(char_band(ink, y0, y1, cells[i][0], cells[i][1])[0]),
-                       "y1": int(char_band(ink, y0, y1, cells[i][0], cells[i][1])[1])}
+                       "y0": int(y0), "y1": int(y1)}
                       for i in range(n)],
         })
     # 整段的垂直/水平偏差用重心中位数补偿；不要再做逐字吸附，
     # 倾斜与弯曲的页面上吸附会把框推到相邻行。
     center_boxes(ink, lines)
-    tilt_boxes(ink, lines)
+    # tight_boxes 暂时不开：行距小时会把框吸到隔壁行的笔画上，反而不如整行整齐地偏一点，
+    # 那样用「整页框微调」挪一次就能对齐。函数留着，将来做行级切分时再用。
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}
 
 
@@ -599,6 +658,107 @@ def tilt_boxes(ink: np.ndarray, lines: list[dict], pad: int = 22) -> None:
             dy = int(round(a + b * cx))
             dy -= int(round(a + b * xm))      # 只做错切，整体高度不变
             c["x0"] += 0; c["y0"] += dy; c["y1"] += dy
+
+
+def tight_boxes(ink: np.ndarray, lines: list[dict]) -> None:
+    """只在本字横向范围内找笔迹，把上下界收紧到离框中心最近的那一段。
+
+    行带是按行数均分的，字不一定落在带中间；这一步把每个字框拉到它自己的笔画上。
+    """
+    H = ink.shape[0]
+    for ln in lines:
+        for c in ln["chars"]:
+            x0, x1 = c["x0"], c["x1"]
+            y0, y1 = c["y0"], c["y1"]
+            h = y1 - y0
+            if x1 <= x0 or h < 10:
+                continue
+            lo = max(0, int(y0 - 0.45 * h))
+            hi = min(H, int(y1 + 0.45 * h))
+            rows = ink[lo:hi, x0:x1].sum(axis=1)
+            if rows.max() == 0:
+                continue
+            th = max(2.0, rows.max() * 0.18)
+            on = rows >= th
+            runs = []
+            i = 0
+            while i < len(on):
+                if not on[i]:
+                    i += 1
+                    continue
+                j = i
+                gap = 0
+                while j + 1 < len(on):
+                    if on[j + 1]:
+                        gap = 0
+                        j += 1
+                    elif gap < 3:
+                        gap += 1
+                        j += 1
+                    else:
+                        break
+                runs.append((i, j))
+                i = j + 1
+            if not runs:
+                continue
+            cy = (y0 + y1) / 2 - lo
+            a, b = min(runs, key=lambda r: abs((r[0] + r[1]) / 2 - cy))
+            ny0 = max(0, lo + a - 3)
+            ny1 = min(H, lo + b + 4)
+            if 8 <= ny1 - ny0 <= 1.6 * h:
+                c["y0"], c["y1"] = ny0, ny1
+
+
+def center_bands(ink: np.ndarray, bands: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """行带是均分出来的，常比真正的字行高、而且偏上；按带内墨量的重心把它挪正。"""
+    out = []
+    for y0, y1 in bands:
+        seg = ink[y0:y1]
+        if seg.size == 0:
+            out.append((y0, y1))
+            continue
+        prof = seg.sum(axis=1).astype(float)
+        if prof.max() <= 0:
+            out.append((y0, y1))
+            continue
+        th = prof.max() * 0.30
+        idx = np.nonzero(prof >= th)[0]
+        if len(idx) < 5:
+            out.append((y0, y1))
+            continue
+        core = (float(idx[0]) + float(idx[-1])) / 2
+        h = y1 - y0
+        dy = core - h / 2
+        dy = max(-0.35 * h, min(0.35 * h, dy))
+        shift = int(round(dy))
+        out.append((y0 + shift, y1 + shift))
+    return out
+
+
+def line_core(ink: np.ndarray, y0: int, y1: int, x0: int, x1: int) -> tuple[int, int]:
+    """求一行文字真正的上下界。
+
+    笔记本横线残留会造成「某个 18px 的细条也像一行字」，所以先看整行的行投影，
+    取最强的那些行（>=50% 峰值）作为字的中心带，再上下各放 half，得到固定高度的框。
+    比逐字找连通段稳——后者会锁到横线残渣上。
+    """
+    seg = ink[y0:y1, x0:x1]
+    if seg.size == 0:
+        return y0, y1
+    prof = seg.sum(axis=1).astype(np.float64)
+    m = prof.max()
+    if m <= 0:
+        return y0, y1
+    hot = np.nonzero(prof >= 0.5 * m)[0]
+    if len(hot) < 3:
+        return y0, y1
+    cy = float(hot.mean()) + y0
+    h = max(50, int(0.55 * (y1 - y0)))
+    a = int(max(y0, cy - h / 2))
+    b = int(min(y1, cy + h / 2))
+    if b - a < 20:
+        return y0, y1
+    return a, b
 
 
 def center_boxes(ink: np.ndarray, lines: list[dict], pad: int = 26) -> None:

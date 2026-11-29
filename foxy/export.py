@@ -6,10 +6,14 @@ from pathlib import Path
 from . import db
 
 
-def _pages(book_id: str):
+def _pages(book_id: str, progress=None, total: int | None = None):
+    n = 0
     for p in db.pages_of(book_id):
         page = db.load_page(p["id"])
         if page:
+            n += 1
+            if progress is not None:
+                progress(n, total or 0)
             yield p, page
 
 
@@ -45,12 +49,18 @@ def markdown_text(book: dict, merge: bool = True) -> str:
     return "\n".join(parts)
 
 
-def write_markdown(book: dict, path: str | Path, merge: bool = True) -> str:
-    Path(path).write_text(markdown_text(book, merge), encoding="utf-8")
+def write_markdown(book: dict, path: str | Path, merge: bool = True, progress=None) -> str:
+    total = len(db.pages_of(book["id"]))
+    out = []
+    for p, page in _pages(book["id"], progress, total):
+        title = page["date"] or f"第 {p['page_no']} 页"
+        body = "\n\n".join(_body(page, merge))
+        out.append(f"## {title}\n\n{body}\n")
+    Path(path).write_text(f"# {book['title']}\n\n" + "\n".join(out), encoding="utf-8")
     return str(path)
 
 
-def write_docx(book: dict, path: str | Path, merge: bool = True) -> str:
+def write_docx(book: dict, path: str | Path, merge: bool = True, progress=None) -> str:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
@@ -62,7 +72,8 @@ def write_docx(book: dict, path: str | Path, merge: bool = True) -> str:
     normal.font.size = doc.styles["Normal"].font.size
     normal.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
     doc.add_heading(book["title"], 0)
-    for p, page in _pages(book["id"]):
+    total = len(db.pages_of(book["id"]))
+    for p, page in _pages(book["id"], progress, total):
         doc.add_heading(page["date"] or f"第 {p['page_no']} 页", level=1)
         for line in _body(page, merge):
             par = doc.add_paragraph(line)
