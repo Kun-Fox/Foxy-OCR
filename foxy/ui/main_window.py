@@ -817,6 +817,11 @@ class MainWindow(QMainWindow):
             # 宁可让框退化成等宽，也不能让两边脱节。
             new_chars = self._rebuild_from_text(want, new_text)
             self.fixups = getattr(self, "fixups", 0) + 1
+            log = getattr(self, "fixup_log", None)
+            if log is None:
+                log = self.fixup_log = []
+            log.append((old_text, new_text, sm.get_opcodes(),
+                        len(self.chars), [c["t"] for c in self.chars]))
         self.chars = new_chars
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
@@ -825,29 +830,48 @@ class MainWindow(QMainWindow):
 
     # ---------------- saving ----------------
     def _rebuild_from_text(self, plain: str, new_text: str) -> list[dict]:
-        """按纯文本重建字列表：原有框尽量沿用，多出来的字编个等宽框。"""
-        out: list[dict] = []
-        line = 0
-        k = 0
-        for i, ch in enumerate(new_text):
+        """兜底重建：按「字序列」做 diff，能沿用的框尽量沿用，只给新字编等宽框。"""
+        old = [c["t"] for c in self.chars]
+        new = [ch for ch in new_text if ch != "\n"]
+        # 每个新字属于第几行（换行符之前算上一行）
+        lines, line = [], 0
+        for ch in new_text:
             if ch == "\n":
                 line += 1
                 continue
-            if k < len(self.chars):
-                c = dict(self.chars[k])
-                if c["t"] != ch:
-                    c["st"] = "fixed"
-                    c["orig"] = c.get("orig") or c["t"]
-                    c["t"] = ch
-            else:
-                prev = out[-1] if out else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
-                w = max(6, prev["x1"] - prev["x0"])
-                c = {"t": ch, "x0": prev["x0"] + w, "x1": prev["x0"] + 2 * w,
-                     "y0": prev["y0"], "y1": prev["y1"], "line": line, "st": "ok"}
-            c["line"] = line
-            out.append(c)
-            k += 1
+            lines.append(line)
+        out: list[dict] = []
+        sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i1, i2):
+                    c = dict(self.chars[k])
+                    c["line"] = lines[j1 + (k - i1)]
+                    out.append(c)
+            elif tag == "replace":
+                for off in range(max(i2 - i1, j2 - j1)):
+                    ok_, nk = i1 + off, j1 + off
+                    if ok_ < i2 and nk < j2:
+                        c = dict(self.chars[ok_])
+                        if c["t"] != new[nk]:
+                            c["st"] = "fixed"
+                            c["orig"] = c.get("orig") or c["t"]
+                            c["t"] = new[nk]
+                        c["line"] = lines[nk]
+                        out.append(c)
+                    elif nk < j2:
+                        out.append(self._new_box(out, new[nk], lines[nk]))
+            elif tag == "insert":
+                for nk in range(j1, j2):
+                    out.append(self._new_box(out, new[nk], lines[nk]))
         return out
+
+    @staticmethod
+    def _new_box(out: list[dict], ch: str, line: int) -> dict:
+        prev = out[-1] if out else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
+        w = max(6, prev["x1"] - prev["x0"])
+        return {"t": ch, "x0": prev["x0"] + w, "x1": prev["x0"] + 2 * w,
+                "y0": prev["y0"], "y1": prev["y1"], "line": line, "st": "ok"}
 
     def save_now(self) -> None:
         if not self.cur_page:
@@ -1566,7 +1590,11 @@ class MainWindow(QMainWindow):
                 if cx < (c["x0"] + c["x1"]) / 2:
                     idx = i
                     break
-        ch = {"t": text.strip(), "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+        text = text.strip()
+        if len(text) > 1:
+            text = text[0]
+            self.status.setText("一个框只能放一个字，只取了第一个")
+        ch = {"t": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
               "line": line, "st": "fixed", "orig": ""}
         self.chars.insert(idx, ch)
         db.add_edit(self.cur_page["id"], idx, "add_box", "", ch["t"])
@@ -1580,13 +1608,17 @@ class MainWindow(QMainWindow):
         self._snapshot()
         a, b = self.chars[idx - 1], self.chars[idx]
         before = a.get("t", "") + b.get("t", "")
-        a["t"] = before
+        # 一个框只能装一个字：合并后文本只留前一个，被吞掉的那个记进 edits，
+        # 在「对照修改」里还能看见，需要的话从那里改回来。
+        a["orig"] = a.get("orig") or before
+        a["st"] = "fixed"
         a["x1"] = max(a["x1"], b["x1"])
         a["y1"] = max(a["y1"], b["y1"])
         self.chars.pop(idx)
         db.add_edit(self.cur_page["id"], idx - 1, "merge", before, a["t"])
         self.dirty = True
         self.refresh_view(select=idx - 1)
+        self.status.setText(f"已合并：保留「{a['t']}」，原为「{before}」")
 
     def drop_box(self, idx: int) -> None:
         """删掉这一格（印刷横线被误认成字时用），不留占位。"""

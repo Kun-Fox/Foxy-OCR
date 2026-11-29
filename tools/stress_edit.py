@@ -95,6 +95,14 @@ def main() -> int:
     w.save_now()
     reloaded = db.load_page(page)
     assert len(reloaded["chars"]) == len(w.chars), "落库字数不一致"
+    log = getattr(w, "fixup_log", [])
+    if log and os.environ.get("STRESS_VERBOSE"):
+        old, new, ops, nch, cts = log[0]
+        print("首个兜底案例：")
+        print("  old =", repr(old))
+        print("  new =", repr(new))
+        print("  ops =", ops)
+        print("  chars =", nch, "".join(cts))
     print(f"OK 随机 {rounds} 步，最终 {len(w.chars)} 字，落库一致；兜底重建 {getattr(w, 'fixups', 0)} 次")
     print("ALL PASS")
     return 0
