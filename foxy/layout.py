@@ -610,8 +610,70 @@ def prepare(path: str, out_path: str, text_lines: list[str],
     return split_page(gray, out_path, ok, text_lines, ref_boxes)
 
 
+def align_chars(ref_chars: list[tuple[str, tuple[int, int, int, int]]], txt: str
+                ) -> list[tuple[int, int, int, int]] | None:
+    """把 OCR 的一行文字对齐到 Azure 的逐字框上。
+
+    能对上的字直接用 Azure 的框（它的框贴字、还跟着页面弯曲走）；
+    对不上的字在左右两个锚点之间按位置插值，高度取邻居的中位数。
+    """
+    import difflib
+
+    n = len(txt)
+    if not ref_chars or not n:
+        return None
+    ref_text = "".join(c[0] for c in ref_chars)
+    out: list[tuple[int, int, int, int] | None] = [None] * n
+    sm = difflib.SequenceMatcher(None, ref_text, txt, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag != "equal":
+            continue
+        for k in range(min(i2 - i1, j2 - j1)):
+            out[j1 + k] = ref_chars[i1 + k][1]
+
+    boxes = [b for b in out if b]
+    if not boxes:
+        return None
+    med_h = int(np.median([b[3] - b[1] for b in boxes]))
+    med_w = int(np.median([b[2] - b[0] for b in boxes])) or 40
+
+    # 已知锚点之间（和两端外侧）线性补齐
+    i = 0
+    while i < n:
+        if out[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not out[j]:
+            j += 1
+        left = out[i - 1] if i > 0 else None
+        right = out[j] if j < n else None
+        cnt = j - i
+        if left and right:
+            x0, x1 = left[2], right[0]
+            if x1 <= x0:
+                x0, x1 = left[2], left[2] + med_w * cnt
+            step = (x1 - x0) / cnt
+            yc = (left[1] + left[3] + right[1] + right[3]) / 4
+            for k in range(cnt):
+                out[i + k] = (int(x0 + k * step), int(yc - med_h / 2),
+                              int(x0 + (k + 1) * step), int(yc + med_h / 2))
+        elif left:
+            for k in range(cnt):
+                out[i + k] = (left[2] + k * med_w, left[1],
+                              left[2] + (k + 1) * med_w, left[3])
+        else:
+            r = right
+            for k in range(cnt):
+                out[i + k] = (r[0] - (cnt - k) * med_w, r[1],
+                              r[0] - (cnt - k - 1) * med_w, r[3])
+        i = j
+    return [b for b in out if b]
+
+
 def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
-               ref_boxes: list[tuple[int, int, int, int]] | None = None) -> dict:
+               ref_boxes: list[tuple[int, int, int, int]] | None = None,
+               ref_chars: list[dict] | None = None) -> dict:
     H, W = gray.shape[:2]
     ink = _ink(gray)
     ink = strip_rules(gray, ink)
@@ -638,6 +700,18 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
         x0, x1 = extents[j]
         txt = "".join(text_lines[i] for i in groups[j])
         n = len(txt)
+        mapped = None
+        if ref_chars and len(ref_chars) == len(text_lines):
+            mapped = align_chars(ref_chars[j]["chars"], txt)
+        if mapped and len(mapped) == n:
+            lines.append({
+                "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
+                "chars": [{"t": txt[i],
+                           "x0": int(mapped[i][0]), "x1": int(mapped[i][2]),
+                           "y0": int(mapped[i][1]), "y1": int(mapped[i][3])}
+                          for i in range(n)],
+            })
+            continue
         cells = split_chars(ink, y0, y1, n, x0, x1) if n else []
         lines.append({
             "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
