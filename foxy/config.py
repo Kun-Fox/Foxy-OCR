@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "Foxy-OCR"
 VERSION = "0.1.0"
 
-# 仓库根目录（本文件在 <root>/foxy/config.py）
-ROOT = Path(__file__).resolve().parent.parent
+# 打包后 __file__ 在 _internal/foxy/ 里，数据要落在 exe 旁边，不方便就落用户目录
+if getattr(sys, "frozen", False):
+    ROOT = Path(sys.executable).resolve().parent
+else:
+    ROOT = Path(__file__).resolve().parent.parent
 
 # 数据目录可用环境变量覆盖，默认放在仓库 data/ 下（已 gitignore）
 DATA_DIR = Path(os.environ.get("FOXY_DATA", ROOT / "data")).resolve()
@@ -27,6 +31,7 @@ def _load_keys() -> dict:
     """依次尝试环境变量、workspace 的 ocr_keys.json、data/ocr_keys.json。"""
     candidates = [
         Path(os.environ.get("FOXY_KEYS", "")) if os.environ.get("FOXY_KEYS") else None,
+        ROOT / "ocr_keys.json",
         ROOT.parent / "ocr_keys.json",
         DATA_DIR / "ocr_keys.json",
     ]
