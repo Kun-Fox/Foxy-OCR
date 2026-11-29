@@ -58,6 +58,10 @@ def main() -> None:
             if len(t) != 1 or not ("\u4e00" <= t <= "\u9fff"):
                 continue
             seg = img[c["y0"]:c["y1"], c["x0"]:c["x1"]]
+            if seg.size == 0:
+                continue
+            seg = pipeline._trim_ink(cv2.cvtColor(seg, cv2.COLOR_GRAY2BGR))
+            seg = cv2.cvtColor(seg, cv2.COLOR_BGR2GRAY)
             v = norm(seg)
             if v is None:
                 continue
