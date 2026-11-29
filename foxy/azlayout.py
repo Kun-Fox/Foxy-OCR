@@ -61,8 +61,10 @@ def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, in
             op = r.headers.get("Operation-Location")
         if not op:
             return None
-        for _ in range(40):
-            time.sleep(1)
+        # 轮询要快：一页最多等 30 秒，但绝大多数 0.5~1.5 秒就出结果
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            time.sleep(0.35)
             q = urllib.request.Request(op, headers={"Ocp-Apim-Subscription-Key": az["key"]})
             with urllib.request.urlopen(q, timeout=30) as r:
                 g = json.loads(r.read().decode("utf-8"))
