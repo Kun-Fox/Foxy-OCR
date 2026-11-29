@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QDialog, QPlainTextEdit,
 )
 
-from .. import db, pipeline
+from .. import db, pipeline, similar
 from ..textbuild import build_text, position_to_char
 from ..config import CROP_DIR
 from .image_view import ImageView
@@ -189,6 +189,18 @@ class MainWindow(QMainWindow):
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
+        m_page.addSeparator()
+        m_nudge = m_page.addMenu("整页框微调（1 像素）")
+        for label, dx, dy, key in (
+            ("上移", 0, -1, "Ctrl+Alt+Up"),
+            ("下移", 0, 1, "Ctrl+Alt+Down"),
+            ("左移", -1, 0, "Ctrl+Alt+Left"),
+            ("右移", 1, 0, "Ctrl+Alt+Right"),
+        ):
+            a = QAction(label, self)
+            a.setShortcut(QKeySequence(key))
+            a.triggered.connect(lambda _=False, dx=dx, dy=dy: self.nudge_boxes(dx, dy))
+            m_nudge.addAction(a)
 
         m_lib = mb.addMenu("字库")
         for a in (act_lib, act_sim, self.act_autolib):
@@ -196,6 +208,10 @@ class MainWindow(QMainWindow):
         act_fill = QAction("字库补全本页", self)
         act_fill.triggered.connect(self.auto_fill_from_lib)
         m_lib.addAction(act_fill)
+        act_sim_img = QAction("以图搜字…", self)
+        act_sim_img.setShortcut(QKeySequence("Ctrl+Shift+I"))
+        act_sim_img.triggered.connect(self.search_by_image)
+        m_lib.addAction(act_sim_img)
         m_lib.addAction(act_find)
 
         m_view = mb.addMenu("视图")
@@ -651,24 +667,7 @@ class MainWindow(QMainWindow):
         if not ph:
             return
         rows = db.chars_with_phash(20000)
-
-        def dist(a: str, b: str) -> int:
-            return bin(int(a, 16) ^ int(b, 16)).count("1")
-
-        def days(r) -> int:
-            """和当前页日期差几天；日期缺失或解析失败时当很远。"""
-            a, b = r["page_date"], self.cur_page["date"]
-            if not a or not b:
-                return 9999
-            try:
-                from datetime import date
-                return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
-            except Exception:  # noqa: BLE001
-                return 9999
-
-        # 先按笔迹距离，距离相同时按日期远近（离当前页越近越靠前）
-        scored = sorted(((dist(ph, r["phash"]), days(r), r) for r in rows if r["phash"]),
-                        key=lambda x: (x[0], x[1]))[:36]
+        scored = similar.rank(ph, rows, near_date=self.cur_page["date"], limit=36)
         self.lib_list.clear()
         for d, dd, r in scored:
             p = Path(r["crop_path"])
@@ -679,6 +678,54 @@ class MainWindow(QMainWindow):
             it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
             self.lib_list.addItem(it)
         self.status.setText(f"与当前字最像的 {len(self.lib_list)} 张（左边最近）")
+
+    def search_by_image(self) -> None:
+        """以图搜字：拿一张字图，去字库里找长得像的旧字，并跳回它所在的页。"""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选一张字的图片（截图或切图都行）", "", "图片 (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        ph = pipeline.dhash(path)
+        if not ph:
+            QMessageBox.warning(self, "读不了图", "这张图打不开或者太小了。")
+            return
+        rows = [r for r in db.chars_with_phash(20000) if r["phash"]]
+        scored = similar.rank(ph, rows, limit=60)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"以图搜字 · {len(scored)} 张最像的")
+        dlg.resize(820, 520)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget()
+        lst.setViewMode(QListWidget.IconMode)
+        lst.setIconSize(QSize(72, 72))
+        lst.setResizeMode(QListWidget.Adjust)
+        lst.setSpacing(6)
+        for d, r in scored:
+            p = Path(r["crop_path"])
+            if not p.exists():
+                continue
+            it = QListWidgetItem(QIcon(str(p)), r["ch"])
+            it.setToolTip(f"{r['ch']} · 距离 {d} · {r['page_date'] or '日期未知'} 第 {r['page_no'] or '?'} 页")
+            it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
+            lst.addItem(it)
+        lst.itemDoubleClicked.connect(lambda it: (self.jump_to(*it.data(Qt.UserRole)), dlg.accept()))
+        lay.addWidget(QLabel("双击跳到这个字所在的页；数字越小越像。"))
+        lay.addWidget(lst)
+        dlg.exec()
+
+    def nudge_boxes(self, dx: int, dy: int) -> None:
+        """整页所有框一起挪一点：版面切分整体偏了时，一次就能对齐。"""
+        if not self.chars or not self.cur_page:
+            return
+        for c in self.chars:
+            c["x0"] = max(0, c.get("x0", 0) + dx)
+            c["x1"] = max(1, c.get("x1", 1) + dx)
+            c["y0"] = max(0, c.get("y0", 0) + dy)
+            c["y1"] = max(1, c.get("y1", 1) + dy)
+        self.dirty = True
+        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+        self.refresh_view(self.current_idx(), True)
+        self.status.setText(f"整页框已移动（{dx:+d}, {dy:+d}）")
 
     def edit_note(self) -> None:
         if not self.cur_page:
@@ -1207,6 +1254,8 @@ class MainWindow(QMainWindow):
             "鼠标停在图上某字 → 右边淡淡标出它。\n\n"
             "Ctrl+U 无法确认（存图+占位△）   Del 标记删除\n"
             "Ctrl+K 错字保留   Ctrl+L 入库    Ctrl+Shift+L 找相似\n"
+            "Ctrl+Shift+I 以图搜字（拿一张字图找旧字）\n"
+            "Ctrl+Alt+方向键 整页框微调 1 像素\n"
             "Ctrl+B 显示/隐藏所有框   Ctrl+D 对照修改   Ctrl+S 保存\n"
             "Alt+←/→ 上一页/下一页   Alt+↑ 返回刚才那页\n\n"
             "框编辑模式：拖动框移动，拖角改大小。\n"
