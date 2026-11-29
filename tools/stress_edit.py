@@ -62,8 +62,8 @@ def main() -> int:
     rng = random.Random(20231130)
     trail: list[str] = []
     for step in range(1, rounds + 1):
-        op = rng.choices(["edit", "mark", "merge", "drop", "swap", "undo", "redo"],
-                         weights=[45, 20, 7, 5, 3, 12, 8])[0]
+        op = rng.choices(["edit", "mark", "merge", "drop", "swap", "undo", "redo", "figure"],
+                         weights=[42, 18, 7, 5, 3, 12, 8, 5])[0]
         trail.append(op)
         n = len(w.chars)
         if op == "edit" and n:
@@ -86,6 +86,9 @@ def main() -> int:
         elif op == "swap" and n > 1:
             i = rng.randrange(n - 1)
             w.swap_chars(i, i + 1)
+        elif op == "figure" and n:
+            w.image.select(rng.randrange(n))
+            w.mark_as_figure(w.current_idx())
         elif op == "undo":
             w.undo()
         else:

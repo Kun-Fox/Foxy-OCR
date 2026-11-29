@@ -1523,7 +1523,7 @@ class MainWindow(QMainWindow):
             return
         c = self.chars[idx]
         c["orig"] = c.get("t", "")
-        c["t"] = ""
+        c["t"] = "▢"
         c["st"] = "figure"
         db.add_edit(self.cur_page["id"], idx, "figure", c["orig"], "")
         self.dirty = True

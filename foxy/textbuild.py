@@ -4,6 +4,9 @@ from __future__ import annotations
 import bisect
 
 
+FIGURE_MARK = "▢"
+
+
 def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
     """chars → 纯文本；返回（文本, 每个字在文本中的位置, 每行起始位置）。"""
     out: list[str] = []
@@ -13,8 +16,11 @@ def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
     line = None
     for c in chars:
         if c.get("st") == "figure":
-            # 图表区不产出文字，但保留一个零长度位置，保证下标与 chars 对齐
+            # 图表区用一个占位符占住位置：这样文本长度和字框数量始终一致，
+            # 导出时会把它去掉（见 export.py）。
             positions.append(offset)
+            out.append(FIGURE_MARK)
+            offset += 1
             continue
         ln = c.get("line", 0)
         if ln != line:
