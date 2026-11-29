@@ -4,6 +4,7 @@ from __future__ import annotations
 import bisect
 import difflib
 import json
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
@@ -48,7 +49,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Foxy-OCR — 日记校对")
-        self.resize(1500, 950)
+        self.resize(1280, 820)
         self.chars: list[dict] = []
         self.lines: list[dict] = []
         self.cur_page: dict | None = None
@@ -57,10 +58,25 @@ class MainWindow(QMainWindow):
         self.edit_mode = False
         self.history: list[tuple[str, int]] = []
         self._build_ui()
+        geo = db.get_setting("geometry", "")
+        if geo:
+            try:
+                self.restoreGeometry(bytes.fromhex(geo))
+            except Exception:  # noqa: BLE001
+                pass
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
         self.reload_tree()
+
+    def closeEvent(self, ev):
+        try:
+            if self.dirty:
+                self.save_now()
+            db.set_setting("geometry", bytes(self.saveGeometry()).hex())
+        except Exception:  # noqa: BLE001
+            pass
+        super().closeEvent(ev)
 
     # ---------------- UI ----------------
     def _build_ui(self) -> None:
@@ -71,6 +87,8 @@ class MainWindow(QMainWindow):
         act_book.triggered.connect(self.new_book)
         act_import = QAction("导入照片…", self)
         act_import.triggered.connect(self.import_images)
+        act_folder = QAction("导入文件夹…", self)
+        act_folder.triggered.connect(self.import_folder)
         act_redo = QAction("重跑 OCR", self)
         act_redo.triggered.connect(self.redo_ocr)
         act_confirm = QAction("确认本页", self)
@@ -128,6 +146,8 @@ class MainWindow(QMainWindow):
         act_area.toggled.connect(self.toggle_area_mode)
         act_export = QAction("导出 Markdown", self)
         act_export.triggered.connect(self.export_markdown)
+        act_docx = QAction("导出 Word", self)
+        act_docx.triggered.connect(self.export_docx)
         act_find = QAction("全局检索", self)
         act_find.setShortcut("Ctrl+F")
         act_find.triggered.connect(self.global_search)
@@ -135,13 +155,44 @@ class MainWindow(QMainWindow):
         act_help.setShortcut("F1")
         act_help.triggered.connect(self.show_help)
 
-        for a in (act_book, act_import, act_redo, act_confirm, act_edit, act_save):
+        mb = self.menuBar()
+        m_file = mb.addMenu("文件")
+        for a in (act_book, act_import, act_folder, act_save):
+            m_file.addAction(a)
+        m_file.addSeparator()
+        for a in (act_export, act_docx):
+            m_file.addAction(a)
+        m_file.addSeparator()
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self.close)
+        m_file.addAction(act_quit)
+
+        m_page = mb.addMenu("页面")
+        for a in (act_confirm, act_redo, act_note, act_edit):
+            m_page.addAction(a)
+
+        m_lib = mb.addMenu("字库")
+        for a in (act_lib, act_sim, self.act_autolib):
+            m_lib.addAction(a)
+        act_fill = QAction("字库补全本页", self)
+        act_fill.triggered.connect(self.auto_fill_from_lib)
+        m_lib.addAction(act_fill)
+        m_lib.addAction(act_find)
+
+        m_view = mb.addMenu("视图")
+        for a in (act_boxes, act_prev, act_next, act_back, act_diff):
+            m_view.addAction(a)
+
+        m_help = mb.addMenu("帮助")
+        m_help.addAction(act_help)
+
+        for a in (act_book, act_import, act_redo, act_confirm, act_save):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_unknown, act_del, act_keep, act_lib, act_sim, self.act_autolib, act_boxes):
+        for a in (act_unknown, act_del, act_keep, act_lib, act_sim):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_prev, act_next, act_back, act_note, act_diff, act_area, act_export, act_find, act_help):
+        for a in (act_prev, act_next, act_back, act_diff, act_area):
             tb.addAction(a)
 
         self.tree = QTreeWidget()
@@ -162,7 +213,7 @@ class MainWindow(QMainWindow):
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.image)
         split.addWidget(self.text)
-        split.setSizes([700, 700])
+        split.setSizes([640, 560])
 
         center = QWidget()
         lay = QVBoxLayout(center)
@@ -177,7 +228,7 @@ class MainWindow(QMainWindow):
         main = QSplitter(Qt.Horizontal)
         main.addWidget(left)
         main.addWidget(center)
-        main.setSizes([240, 1200])
+        main.setSizes([210, 1000])
         self.setCentralWidget(main)
 
         dock = QDockWidget("字库", self)
@@ -789,6 +840,40 @@ class MainWindow(QMainWindow):
         Path(path).write_text("\n".join(parts), encoding="utf-8")
         self.status.setText(f"已导出 {path}")
 
+    def export_docx(self) -> None:
+        if not self.cur_page:
+            return
+        try:
+            from docx import Document
+            from docx.shared import Cm
+            from docx.oxml.ns import qn
+        except ImportError:
+            QMessageBox.information(self, "缺少依赖", "导出 Word 需要 python-docx：\npip install python-docx")
+            return
+        book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
+        path, _ = QFileDialog.getSaveFileName(self, "导出 Word", f"{book['title']}.docx", "Word (*.docx)")
+        if not path:
+            return
+        doc = Document()
+        normal = doc.styles["Normal"]
+        normal.font.name = "微软雅黑"
+        normal.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+        doc.add_heading(book["title"], 0)
+        for p in db.pages_of(book["id"]):
+            page = db.load_page(p["id"])
+            if not page:
+                continue
+            doc.add_heading(page["date"] or f"第 {p['page_no']} 页", level=1)
+            text, _, _ = build_text(page["chars"])
+            for line in text.split("\n"):
+                if line.strip():
+                    doc.add_paragraph(line)
+            for f in db.figures_of(p["id"]):
+                if Path(f["path"]).exists():
+                    doc.add_picture(f["path"], width=Cm(11))
+        doc.save(path)
+        self.status.setText(f"已导出 {path}")
+
     # ---------------- 待办 / 对照 ----------------
     def refresh_pending(self) -> None:
         self.todo_list.clear()
@@ -803,11 +888,17 @@ class MainWindow(QMainWindow):
                     cnt[st] += 1
             if not sum(cnt.values()):
                 continue
-            date = p["date"] or ""
-            it = QListWidgetItem(
-                f"{date} 第{p['page_no']}页 · 未确认{cnt['unknown']} 删除{cnt['deleted']} "
-                f"错字{cnt['wrong_kept']} 改过{cnt['fixed']}"
-            )
+            date = (p["date"] or "")[5:] or f"第{p['page_no']}页"
+            bits = []
+            if cnt["unknown"]:
+                bits.append(f"待确认{cnt['unknown']}")
+            if cnt["deleted"]:
+                bits.append(f"删除{cnt['deleted']}")
+            if cnt["wrong_kept"]:
+                bits.append(f"错字{cnt['wrong_kept']}")
+            if cnt["fixed"]:
+                bits.append(f"改过{cnt['fixed']}")
+            it = QListWidgetItem(f"{date} · " + " ".join(bits))
             it.setData(Qt.UserRole, p["id"])
             self.todo_list.addItem(it)
 
@@ -861,20 +952,43 @@ class MainWindow(QMainWindow):
         self.reload_tree()
 
     def import_images(self) -> None:
-        cur = self.tree.currentItem()
-        book_id = None
-        while cur:
-            kind, ident = cur.data(0, Qt.UserRole)
-            if kind == "book":
-                book_id = ident
-                break
-            cur = cur.parent()
+        book_id = self.current_book_id()
         if not book_id:
             QMessageBox.information(self, "提示", "请先在左侧选中一个日记本")
             return
         paths, _ = QFileDialog.getOpenFileNames(self, "选择照片", "", "图片 (*.png *.jpg *.jpeg *.bmp)")
-        if not paths:
+        if paths:
+            self._run_import(book_id, paths)
+
+    def import_folder(self) -> None:
+        book_id = self.current_book_id()
+        if not book_id:
+            QMessageBox.information(self, "提示", "请先在左侧选中一个日记本")
             return
+        d = QFileDialog.getExistingDirectory(self, "选择照片文件夹")
+        if not d:
+            return
+        exts = {".png", ".jpg", ".jpeg", ".bmp"}
+        files = [str(p) for p in sorted(Path(d).iterdir(), key=natural_key)
+                 if p.is_file() and p.suffix.lower() in exts]
+        if not files:
+            QMessageBox.information(self, "没有图片", "这个文件夹里没有找到图片。")
+            return
+        if QMessageBox.question(self, "导入", f"共 {len(files)} 张，从第 "
+                                f"{len(db.pages_of(book_id)) + 1} 页开始导入？") != QMessageBox.Yes:
+            return
+        self._run_import(book_id, files)
+
+    def current_book_id(self) -> str | None:
+        cur = self.tree.currentItem()
+        while cur:
+            kind, ident = cur.data(0, Qt.UserRole)
+            if kind == "book":
+                return ident
+            cur = cur.parent()
+        return None
+
+    def _run_import(self, book_id: str, paths: list[str]) -> None:
         dlg = QProgressDialog("准备中…", "取消", 0, len(paths), self)
         dlg.setWindowModality(Qt.WindowModal)
         worker = ImportWorker(book_id, paths, self)
@@ -975,6 +1089,11 @@ class MainWindow(QMainWindow):
 
 
 # ---------------- helpers ----------------
+
+def natural_key(p: Path):
+    """按文件名里的数字排序：18002 排在 18010 前面。"""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.stem)]
+
 
 def safe_name(ch: str) -> str:
     """把字变成可用的目录名（Windows 不允许 \\ / : * ? " < > |）。"""

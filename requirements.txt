@@ -3,3 +3,4 @@ numpy>=1.26
 opencv-python-headless>=4.9
 requests>=2.31
 pillow>=10.0
+python-docx>=1.1
