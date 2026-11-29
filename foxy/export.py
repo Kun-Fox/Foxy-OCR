@@ -40,10 +40,24 @@ def _body(page: dict, merge: bool) -> list[str]:
     return out
 
 
+def _titles(book_id: str):
+    """逐页给出标题：有日期就用日期，没日期就沿用上一天的日期标「续」。"""
+    last = ""
+    for p in db.pages_of(book_id):
+        page = db.load_page(p["id"])
+        if not page:
+            continue
+        if page["date"]:
+            last = page["date"]
+            title = page["date"]
+        else:
+            title = f"{last}（续 {p['page_no']}）" if last else f"第 {p['page_no']} 页"
+        yield p, page, title
+
+
 def markdown_text(book: dict, merge: bool = True) -> str:
     parts = [f"# {book['title']}\n"]
-    for p, page in _pages(book["id"]):
-        title = page["date"] or f"第 {p['page_no']} 页"
+    for p, page, title in _titles(book["id"]):
         body = "\n\n".join(_body(page, merge))
         parts.append(f"## {title}\n\n{body}\n")
     return "\n".join(parts)
@@ -52,8 +66,11 @@ def markdown_text(book: dict, merge: bool = True) -> str:
 def write_markdown(book: dict, path: str | Path, merge: bool = True, progress=None) -> str:
     total = len(db.pages_of(book["id"]))
     out = []
-    for p, page in _pages(book["id"], progress, total):
-        title = page["date"] or f"第 {p['page_no']} 页"
+    n = 0
+    for p, page, title in _titles(book["id"]):
+        n += 1
+        if progress is not None:
+            progress(n, total)
         body = "\n\n".join(_body(page, merge))
         out.append(f"## {title}\n\n{body}\n")
     Path(path).write_text(f"# {book['title']}\n\n" + "\n".join(out), encoding="utf-8")
@@ -73,8 +90,12 @@ def write_docx(book: dict, path: str | Path, merge: bool = True, progress=None) 
     normal.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
     doc.add_heading(book["title"], 0)
     total = len(db.pages_of(book["id"]))
-    for p, page in _pages(book["id"], progress, total):
-        doc.add_heading(page["date"] or f"第 {p['page_no']} 页", level=1)
+    n = 0
+    for p, page, title in _titles(book["id"]):
+        n += 1
+        if progress is not None:
+            progress(n, total)
+        doc.add_heading(title, level=1)
         for line in _body(page, merge):
             par = doc.add_paragraph(line)
             par.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
