@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import db, pipeline
+from ..textbuild import build_text, position_to_char
 from ..config import CROP_DIR
 from .image_view import ImageView
 from .text_pane import TextPane
@@ -932,53 +933,36 @@ class MainWindow(QMainWindow):
     def export_markdown(self) -> None:
         if not self.cur_page:
             return
+        from .. import export
         book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
         path, _ = QFileDialog.getSaveFileName(self, "导出 Markdown", f"{book['title']}.md", "Markdown (*.md)")
         if not path:
             return
-        parts = [f"# {book['title']}\n"]
-        for p in db.pages_of(book["id"]):
-            page = db.load_page(p["id"])
-            if not page:
-                continue
-            title = page["date"] or f"第 {page['page_no']} 页"
-            text, _, _ = build_text(page["chars"])
-            parts.append(f"## {title}\n\n{text}\n")
-        Path(path).write_text("\n".join(parts), encoding="utf-8")
+        try:
+            export.write_markdown(book, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
         self.status.setText(f"已导出 {path}")
 
     def export_docx(self) -> None:
         if not self.cur_page:
             return
         try:
-            from docx import Document
-            from docx.shared import Cm
-            from docx.oxml.ns import qn
+            import docx  # noqa: F401
         except ImportError:
             QMessageBox.information(self, "缺少依赖", "导出 Word 需要 python-docx：\npip install python-docx")
             return
+        from .. import export
         book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
         path, _ = QFileDialog.getSaveFileName(self, "导出 Word", f"{book['title']}.docx", "Word (*.docx)")
         if not path:
             return
-        doc = Document()
-        normal = doc.styles["Normal"]
-        normal.font.name = "微软雅黑"
-        normal.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
-        doc.add_heading(book["title"], 0)
-        for p in db.pages_of(book["id"]):
-            page = db.load_page(p["id"])
-            if not page:
-                continue
-            doc.add_heading(page["date"] or f"第 {p['page_no']} 页", level=1)
-            text, _, _ = build_text(page["chars"])
-            for line in text.split("\n"):
-                if line.strip():
-                    doc.add_paragraph(line)
-            for f in db.figures_of(p["id"]):
-                if Path(f["path"]).exists():
-                    doc.add_picture(f["path"], width=Cm(11))
-        doc.save(path)
+        try:
+            export.write_docx(book, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
         self.status.setText(f"已导出 {path}")
 
     # ---------------- 待办 / 对照 ----------------
@@ -1237,39 +1221,6 @@ def safe_name(ch: str) -> str:
     t = "".join("_" if c in bad else c for c in ch)
     t = t.strip().strip(".")
     return t or "空"
-
-
-def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
-    """chars → 纯文本；返回（文本, 每个字在文本中的位置, 每行起始位置）。"""
-    out: list[str] = []
-    positions: list[int] = []
-    line_starts: list[int] = []
-    offset = 0
-    line = None
-    for c in chars:
-        if c.get("st") == "figure":
-            # 图表区不产出文字，但保留一个零长度位置，保证下标与 chars 对齐
-            positions.append(offset)
-            continue
-        ln = c.get("line", 0)
-        if ln != line:
-            if out:
-                out.append("\n")
-                offset += 1
-            line = ln
-            line_starts.append(offset)
-        positions.append(offset)
-        t = c["t"]
-        out.append(t)
-        offset += len(t)
-    return "".join(out), positions, line_starts
-
-
-def position_to_char(positions: list[int], pos: int) -> int | None:
-    i = bisect.bisect_left(positions, pos)
-    if i < len(positions) and positions[i] == pos:
-        return i
-    return None
 
 
 def run() -> int:
