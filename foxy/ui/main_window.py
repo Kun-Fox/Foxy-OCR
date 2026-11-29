@@ -822,6 +822,7 @@ class MainWindow(QMainWindow):
                 log = self.fixup_log = []
             log.append((old_text, new_text, sm.get_opcodes(),
                         len(self.chars), [c["t"] for c in self.chars]))
+            del log[:-20]      # 只留最近 20 条，别在长会话里越攒越多
         self.chars = new_chars
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
