@@ -840,6 +840,14 @@ class MainWindow(QMainWindow):
     def confirm_page(self) -> None:
         if not self.cur_page:
             return
+        left = sum(1 for c in self.chars if c.get("st") == "unknown")
+        if left and self.isVisible() and db.get_setting("confirm_warn", "1") == "1":
+            r = QMessageBox.question(
+                self, "还有待确认的字",
+                f"这一页还有 {left} 个字标着「无法确认」，确认了会在待办里消失。\n仍要确认吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                return
         self.save_now()
         if db.get_setting("lib_on_confirm", "0") == "1":
             self._store_page_chars()
