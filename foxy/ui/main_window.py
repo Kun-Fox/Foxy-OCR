@@ -202,6 +202,9 @@ class MainWindow(QMainWindow):
             else:
                 paths.append(p)
         book_id = self.current_book_id()
+        books = db.books()
+        if not book_id and books:
+            book_id = books[0]["id"]
         if book_id and paths:
             self._run_import(book_id, paths)
         elif paths:
