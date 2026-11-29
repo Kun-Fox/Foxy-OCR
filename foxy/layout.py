@@ -715,6 +715,8 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
         extents = [(int(b[0]), int(b[2])) for b in ref_boxes]
         groups = [[i] for i in range(len(text_lines))]
     else:
+        # 试过用墨迹直接找行再合并/劈开，页与页之间极不稳定（有时把两行并成 370px 的大带），
+        # 不如老实均分：框会偏，但不会偏到隔壁行去。
         bands = uniform_bands(ink, len(text_lines)) if text_lines else []
         if not bands:
             bands = find_bands(ink)
@@ -871,6 +873,25 @@ def tight_boxes(ink: np.ndarray, lines: list[dict]) -> None:
             ny1 = min(H, lo + b + 4)
             if 8 <= ny1 - ny0 <= 1.6 * h:
                 c["y0"], c["y1"] = ny0, ny1
+
+
+def fit_bands(bands: list[tuple[int, int]], n: int) -> list[tuple[int, int]]:
+    """把自动找到的行带数量凑到 n：多了合并挨得最近的两条，少了劈开最高的一条。"""
+    if not bands or n <= 0:
+        return bands
+    bands = sorted(bands)
+    while len(bands) > n:
+        gaps = [(bands[i + 1][0] - bands[i][1], i) for i in range(len(bands) - 1)]
+        _, i = min(gaps)
+        bands[i:i + 2] = [(bands[i][0], bands[i + 1][1])]
+    while len(bands) < n:
+        i = max(range(len(bands)), key=lambda k: bands[k][1] - bands[k][0])
+        y0, y1 = bands[i]
+        if y1 - y0 < 20:
+            break
+        mid = (y0 + y1) // 2
+        bands[i:i + 1] = [(y0, mid), (mid, y1)]
+    return bands
 
 
 def center_bands(ink: np.ndarray, bands: list[tuple[int, int]]) -> list[tuple[int, int]]:

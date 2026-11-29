@@ -56,6 +56,13 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
                           min(c[1][1] for c in ln["chars"]),
                           max(c[1][2] for c in ln["chars"]),
                           max(c[1][3] for c in ln["chars"])) for ln in lines_az]
+                # 合并/劈开之后可能出现「一条带盖了两三行」的怪东西，那说明对齐错了；
+                # 这种页宁可用均分，也别把字塞进错误的行。
+                hs = sorted(b[3] - b[1] for b in boxes)
+                med = hs[len(hs) // 2]
+                if med <= 0 or hs[-1] > 1.7 * med:
+                    boxes = None
+                    ref_chars = None
             # 逐字框只借它的横向边界（比均分准）；整框都信要手动开 azure_char_boxes
             # 想关掉横向锚点就设 azure_xsplit=0
             if db.get_setting("azure_xsplit", "1") == "1":
