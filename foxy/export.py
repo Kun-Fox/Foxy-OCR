@@ -14,9 +14,13 @@ def _pages(book_id: str):
 
 
 def _is_header(text: str) -> bool:
-    """页首那种 `Date: 2023.1.29 Page: 周日` 的印刷表头，导出时丢掉。"""
+    """页首那种 `Date: 2023.1.29 Page: 周日` 的印刷表头，导出时丢掉。
+
+    OCR 常把 Date/Page 认残（Dae、Pag 之类），这里放宽成前缀匹配。
+    """
     t = text.strip()
-    return len(t) < 60 and ("Page" in t or "Date" in t) and any(ch.isdigit() for ch in t)
+    low = t.lower()
+    return len(t) < 60 and any(k in low for k in ("date", "dae", "page", "pag")) and any(ch.isdigit() for ch in t)
 
 
 def _body(page: dict, merge: bool) -> list[str]:
@@ -50,7 +54,7 @@ def write_docx(book: dict, path: str | Path, merge: bool = True) -> str:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
-    from docx.shared import Cm
+    from docx.shared import Cm, Pt
 
     doc = Document()
     normal = doc.styles["Normal"]
@@ -63,6 +67,8 @@ def write_docx(book: dict, path: str | Path, merge: bool = True) -> str:
         for line in _body(page, merge):
             par = doc.add_paragraph(line)
             par.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            par.paragraph_format.first_line_indent = Cm(0.85)   # 中文习惯：首行缩进两字
+            par.paragraph_format.space_after = Pt(2)
         for f in db.figures_of(p["id"]):
             if Path(f["path"]).exists():
                 doc.add_picture(f["path"], width=Cm(11))

@@ -103,11 +103,32 @@ class MainWindow(QMainWindow):
         self._pend_timer.setSingleShot(True)
         self._pend_timer.timeout.connect(self.refresh_pending)
         self.reload_tree()
+        self._restore_last_page()
+
+    def open_data_dir(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from ..config import DATA_DIR
+
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR)))
+
+    def _restore_last_page(self) -> None:
+        """开程序就回到上次看的页，省得每次从头翻。"""
+        pid = db.get_setting("last_page", "")
+        if pid and db.load_page(pid):
+            try:
+                self.load_page(pid)
+            except Exception:  # noqa: BLE001
+                pass
 
     def closeEvent(self, ev):
         try:
             if self.dirty:
                 self.save_now()
+            if self.cur_page:
+                db.set_setting("last_page", self.cur_page["id"])
             db.set_setting("geometry", bytes(self.saveGeometry()).hex())
         except Exception:  # noqa: BLE001
             pass
@@ -203,6 +224,9 @@ class MainWindow(QMainWindow):
         for a in (act_export, act_docx):
             m_file.addAction(a)
         m_file.addSeparator()
+        act_open_data = QAction("打开数据目录", self)
+        act_open_data.triggered.connect(self.open_data_dir)
+        m_file.addAction(act_open_data)
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
