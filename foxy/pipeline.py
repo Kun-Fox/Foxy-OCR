@@ -40,11 +40,15 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
     gray, ok = layout.render_page(str(src_path), str(out))
     boxes = None
     ref_chars = None
+    warn = ""
     if config.azure_cfg() and db.get_setting("azure_boxes", "1") == "1":
         if progress:
             progress("取行框…")
         lines_az = azlayout.line_chars(str(out), config.DEFAULT_KEYS)
         if lines_az:
+            # Azure 行数明显多于识别行数：多半是模型写到一半停了（漏行），记一笔让人去看
+            if len(lines_az) > len(lines) * 1.3:
+                warn = f"可能漏行：Azure 切出 {len(lines_az)} 行，识别只出 {len(lines)} 行"
             # 行数常差一两行：先把 Azure 的行合并/劈开对齐，逐字框也跟着合并
             if len(lines_az) != len(lines):
                 if abs(len(lines_az) - len(lines)) <= max(3, len(lines) // 4):
@@ -68,7 +72,10 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
             if db.get_setting("azure_xsplit", "1") == "1":
                 ref_chars = lines_az or None
     ref_full = db.get_setting("azure_char_boxes", "0") == "1"
-    return layout.split_page(gray, str(out), ok, lines, boxes, ref_chars, ref_full)
+    page = layout.split_page(gray, str(out), ok, lines, boxes, ref_chars, ref_full)
+    if warn:
+        page["warn"] = warn
+    return page
 
 
 def process_page(pid: str, src: str, progress=None) -> str:
@@ -99,6 +106,11 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
     lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
              for ln in page["lines"]]
     db.save_page(pid, lines=lines, chars=chars, engine=engine, date=date)
+    warn = page.get("warn")
+    if warn:
+        old = db.load_page(pid)["note"] or ""
+        if warn not in old:
+            db.save_page(pid, note=(old + ("\n" if old else "") + warn).strip())
 
 
 def redo_ocr(pid: str, progress=None) -> None:
