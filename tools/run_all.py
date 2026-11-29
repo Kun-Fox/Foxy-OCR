@@ -16,6 +16,7 @@ TESTS = [
     "test_boxes.py",
     "test_sync.py",
     "test_undo.py",
+    "test_backup.py",
     "func_test.py",
 ]
 # 需要窗口的用例（func_test/test_boxes）在无显示环境里用 offscreen
