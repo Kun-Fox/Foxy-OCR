@@ -36,20 +36,28 @@ def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
 
 
 def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> dict:
-    """渲染页面 → 尽量拿 Azure 的行框 → 切行切字。"""
+    """渲染页面 → 尽量拿 Azure 的行框/逐字框 → 切行切字。"""
     gray, ok = layout.render_page(str(src_path), str(out))
     boxes = None
+    ref_chars = None
     if config.azure_cfg() and db.get_setting("azure_boxes", "1") == "1":
         if progress:
             progress("取行框…")
-        boxes = azlayout.line_boxes(str(out), config.DEFAULT_KEYS)
-        # 行数常差一两行：合并/劈开对齐，行数差太多才整页放弃
-        if boxes and len(boxes) != len(lines):
-            if abs(len(boxes) - len(lines)) <= max(3, len(lines) // 4):
-                boxes = azlayout.fit_count(boxes, len(lines))
-            else:
-                boxes = None
-    return layout.split_page(gray, str(out), ok, lines, boxes)
+        lines_az = azlayout.line_chars(str(out), config.DEFAULT_KEYS)
+        if lines_az:
+            # 行数常差一两行：先把 Azure 的行合并/劈开对齐，逐字框也跟着合并
+            if len(lines_az) != len(lines):
+                if abs(len(lines_az) - len(lines)) <= max(3, len(lines) // 4):
+                    lines_az = azlayout.fit_lines(lines_az, len(lines))
+                else:
+                    lines_az = None
+            if lines_az:
+                boxes = [(min(c[1][0] for c in ln["chars"]),
+                          min(c[1][1] for c in ln["chars"]),
+                          max(c[1][2] for c in ln["chars"]),
+                          max(c[1][3] for c in ln["chars"])) for ln in lines_az]
+            ref_chars = lines_az if db.get_setting("azure_char_boxes", "0") == "1" else None
+    return layout.split_page(gray, str(out), ok, lines, boxes, ref_chars)
 
 
 def process_page(pid: str, src: str, progress=None) -> str:

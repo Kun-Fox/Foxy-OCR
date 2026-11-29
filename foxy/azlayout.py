@@ -1,7 +1,7 @@
-"""用 Azure Read 的版面分析取「每一行文字的框」。
+"""用 Azure Read 的版面分析取行框，以及（次选）逐字框。
 
-只拿行框、不拿它的字——它的中文识别比 qwen 差不少，但行切分很准，
-正好补上「均分行带总是偏半行」的短板。
+Azure 的中文识别比 qwen 差不少，但**版面**很准：行框紧贴每一行手写，
+逐字框也基本落在单个字上。所以我们只借它的几何，不用它的字。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ MAX_BYTES = 3_800_000
 
 def _cfg(keys_path: Path) -> dict | None:
     try:
-        keys = json.loads(keys_path.read_text(encoding="utf-8"))
+        keys = json.loads(Path(keys_path).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
     az = keys.get("azure") or {}
@@ -28,8 +28,8 @@ def _cfg(keys_path: Path) -> dict | None:
     return az
 
 
-def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, int]] | None:
-    """返回原图坐标系下的行框列表；失败返回 None（调用方退回均分）。"""
+def _fetch(image_path: str, keys_path: Path) -> tuple[list[dict], float] | None:
+    """上传图片并等结果，返回 (行列表, 缩放比)。"""
     az = _cfg(keys_path)
     if not az:
         return None
@@ -61,8 +61,8 @@ def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, in
             op = r.headers.get("Operation-Location")
         if not op:
             return None
-        # 轮询要快：一页最多等 30 秒，但绝大多数 0.5~1.5 秒就出结果
         deadline = time.time() + 30
+        g = None
         while time.time() < deadline:
             time.sleep(0.35)
             q = urllib.request.Request(op, headers={"Ocp-Apim-Subscription-Key": az["key"]})
@@ -72,21 +72,90 @@ def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, in
                 break
             if g.get("status") == "failed":
                 return None
-        else:
+        if not g or g.get("status") != "succeeded":
             return None
-        lines = g["analyzeResult"]["readResults"][0]["lines"]
+        return g["analyzeResult"]["readResults"][0]["lines"], scale
     except Exception:  # noqa: BLE001
         return None
 
+
+def _box(bb: list, scale: float) -> tuple[int, int, int, int] | None:
+    if len(bb) < 8:
+        return None
+    xs = [bb[i] / scale for i in (0, 2, 4, 6)]
+    ys = [bb[i] / scale for i in (1, 3, 5, 7)]
+    return (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
+
+
+def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, int]] | None:
+    """返回原图坐标系下的行框列表；失败返回 None（调用方退回均分）。"""
+    got = _fetch(image_path, keys_path)
+    if not got:
+        return None
+    lines, scale = got
+    out = [b for b in (_box(ln.get("boundingBox") or [], scale) for ln in lines) if b]
+    return out or None
+
+
+def line_chars(image_path: str, keys_path: Path) -> list[dict] | None:
+    """返回 [{'text': 行文本, 'chars': [(字, (x0,y0,x1,y1)), ...]}]；失败返回 None。
+
+    一个 word 里可能有两三个字，按字数在 word 框里等分。
+    """
+    got = _fetch(image_path, keys_path)
+    if not got:
+        return None
+    lines, scale = got
     out = []
     for ln in lines:
-        bb = ln.get("boundingBox") or []
-        if len(bb) < 8:
-            continue
-        xs = [bb[i] / scale for i in (0, 2, 4, 6)]
-        ys = [bb[i] / scale for i in (1, 3, 5, 7)]
-        out.append((int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))))
+        words = ln.get("words") or []
+        chars = []
+        for wd in words:
+            t = wd.get("text") or ""
+            b = _box(wd.get("boundingBox") or [], scale)
+            if not t or not b:
+                continue
+            if len(t) == 1:
+                chars.append((t, b))
+                continue
+            x0, y0, x1, y1 = b
+            step = (x1 - x0) / len(t)
+            for k, ch in enumerate(t):
+                chars.append((ch, (int(x0 + k * step), y0, int(x0 + (k + 1) * step), y1)))
+        if chars:
+            out.append({"text": "".join(c[0] for c in chars), "chars": chars})
     return out or None
+
+
+def fit_lines(lines: list[dict], n: int) -> list[dict] | None:
+    """把 Azure 的行数对齐到 OCR 行数：多就合并相邻两行，少就按字数劈开最长的一行。"""
+    if not lines or n <= 0:
+        return None
+    lines = sorted(lines, key=lambda ln: min(c[1][1] for c in ln["chars"]))
+
+    def y0(ln):
+        return min(c[1][1] for c in ln["chars"])
+
+    def y1(ln):
+        return max(c[1][3] for c in ln["chars"])
+
+    while len(lines) > n:
+        gaps = [(y0(lines[i + 1]) - y1(lines[i]), i) for i in range(len(lines) - 1)]
+        _, i = min(gaps)
+        merged = {"text": lines[i]["text"] + lines[i + 1]["text"],
+                  "chars": sorted(lines[i]["chars"] + lines[i + 1]["chars"], key=lambda c: c[1][0])}
+        lines[i:i + 2] = [merged]
+    while len(lines) < n:
+        i = max(range(len(lines)), key=lambda k: len(lines[k]["chars"]))
+        cs = lines[i]["chars"]
+        if len(cs) < 2:
+            break
+        mid = len(cs) // 2
+        a = {"text": "".join(c[0] for c in cs[:mid]), "chars": cs[:mid]}
+        b = {"text": "".join(c[0] for c in cs[mid:]), "chars": cs[mid:]}
+        lines[i:i + 1] = [a, b]
+    return lines
+
 
 def fit_count(boxes: list[tuple[int, int, int, int]], n: int) -> list[tuple[int, int, int, int]] | None:
     """Azure 的行数和 OCR 行数常常差一两行：多了就合并挨得最近的两行，少了就劈开最高的一行。"""
