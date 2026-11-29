@@ -1224,28 +1224,34 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def stats_rows(self) -> list[list]:
-        """每本一行：[标题, 页数, 已确认, 待确认, 删除, 错字保留]，最后一行是合计。"""
+        """每本一行：[标题, 页数, 已确认, 待确认, 删除, 错字保留, 预计还要]，最后一行是合计。
+
+        「预计还要」按每页 6 分钟估（一页 250 字、错字率三成左右，逐字确认大概就是这个量级），
+        只当数量级参考。
+        """
         rows = []
         tot = [0, 0, 0, 0, 0]
         for b in db.books():
             pages = db.pages_of(b["id"])
             g = issues.collect_issues(b["id"])
-            vals = [len(pages), sum(1 for r in pages if r["status"] == "done"),
+            done = sum(1 for r in pages if r["status"] == "done")
+            vals = [len(pages), done,
                     len(g["unknown"]), len(g["deleted"]), len(g["wrong_kept"])]
             for i, v in enumerate(vals):
                 tot[i] += v
-            rows.append([b["title"], *vals])
-        rows.append(["合计", *tot])
+            left = max(0, len(pages) - done) * 6 / 60
+            rows.append([b["title"], *vals, f"{left:.1f} 小时"])
+        rows.append(["合计", *tot, f"{max(0, tot[0] - tot[1]) * 6 / 60:.1f} 小时"])
         return rows
 
     def show_stats(self) -> None:
         """进度总览：每本多少页、确认了多少、还剩多少要处理。"""
         dlg = QDialog(self)
         dlg.setWindowTitle("进度总览")
-        dlg.resize(720, 420)
+        dlg.resize(780, 420)
         lay = QVBoxLayout(dlg)
-        tbl = QTableWidget(0, 6)
-        tbl.setHorizontalHeaderLabels(["本子", "页数", "已确认", "待确认字", "删除字", "错字保留"])
+        tbl = QTableWidget(0, 7)
+        tbl.setHorizontalHeaderLabels(["本子", "页数", "已确认", "待确认字", "删除字", "错字保留", "预计还要"])
         tbl.horizontalHeader().setStretchLastSection(True)
         tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         for row in self.stats_rows():
