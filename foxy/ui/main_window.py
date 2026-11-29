@@ -1680,7 +1680,8 @@ class MainWindow(QMainWindow):
                 st = c.get("st")
                 if st in cnt:
                     cnt[st] += 1
-            if not sum(cnt.values()):
+            has_note = bool((p["note"] or "").strip())
+            if not sum(cnt.values()) and not has_note:
                 continue
             date = (p["date"] or "")[5:] or f"第{p['page_no']}页"
             bits = []
@@ -1692,6 +1693,8 @@ class MainWindow(QMainWindow):
                 bits.append(f"错字{cnt['wrong_kept']}")
             if cnt["fixed"]:
                 bits.append(f"改过{cnt['fixed']}")
+            if has_note:
+                bits.append("备注")
             it = QListWidgetItem(f"{date} · " + " ".join(bits))
             it.setData(Qt.UserRole, p["id"])
             self.todo_list.addItem(it)
