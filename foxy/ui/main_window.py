@@ -336,6 +336,9 @@ class MainWindow(QMainWindow):
         act_fill = QAction("字库补全本页", self)
         act_fill.triggered.connect(self.auto_fill_from_lib)
         m_lib.addAction(act_fill)
+        act_fill_book = QAction("整本补全待确认字…", self)
+        act_fill_book.triggered.connect(self.match_unknown_book)
+        m_lib.addAction(act_fill_book)
         act_sim_img = QAction("以图搜字…", self)
         act_sim_img.setShortcut(QKeySequence("Ctrl+Shift+I"))
         act_sim_img.triggered.connect(self.search_by_image)
@@ -1002,6 +1005,109 @@ class MainWindow(QMainWindow):
             self.refresh_view()
             self.refresh_pending()
         self.status.setText(f"字库补全：{filled}/{len(targets)} 个字")
+
+    def match_unknown_book(self) -> None:
+        """整本扫一遍“待确认”的字，拿字库认一遍，先列清单再由人决定填哪些。"""
+        if not self.cur_page:
+            return
+        from ..config import CACHE_DIR
+
+        lib = [r for r in db.chars_with_phash() if r["phash"]]
+        if not lib:
+            QMessageBox.information(self, "字库为空", "先入库一些字，再来做整本比对。")
+            return
+        targets = db.unknown_chars(self.cur_page["book_id"])
+        if not targets:
+            QMessageBox.information(self, "没有待确认的字", "这本里没有被标成“待确认”的字。")
+            return
+        prog = QProgressDialog("和字库比对…", "取消", 0, len(targets), self)
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        tmp = CACHE_DIR / "_match.png"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        found = []
+        for k, t in enumerate(targets):
+            if prog.wasCanceled():
+                break
+            prog.setValue(k)
+            QApplication.processEvents()
+            pipeline.crop_char(t["image"], t["ch"], str(tmp))
+            if not tmp.exists():
+                continue
+            h = pipeline.dhash(str(tmp))
+            if not h:
+                continue
+            best = None
+            for r in lib:
+                d = bin(int(h, 16) ^ int(r["phash"], 16)).count("1")
+                if best is None or d < best[0]:
+                    best = (d, r["ch"])
+            if best and best[0] <= 12:
+                found.append({"t": t, "dist": best[0], "guess": best[1]})
+        prog.setValue(len(targets))
+        if not found:
+            QMessageBox.information(self, "没认出新的字", "字库里没有足够接近的笔迹，先多入一些字。")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"整本补全候选（{len(found)} 个）")
+        dlg.resize(560, 520)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("勾选要采用的；距离越小越像，12 已经比较勉强。"))
+        table = QTableWidget(len(found), 5, dlg)
+        table.setHorizontalHeaderLabels(["采用", "页", "位置", "建议", "距离"])
+        table.verticalHeader().setVisible(False)
+        table.setColumnWidth(0, 50)
+        checks = []
+        for i, f in enumerate(found):
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            cb.setCheckState(Qt.Checked if f["dist"] <= 8 else Qt.Unchecked)
+            table.setItem(i, 0, cb)
+            t = f["t"]
+            table.setItem(i, 1, QTableWidgetItem(f"第{t['page_no']}页"))
+            table.setItem(i, 2, QTableWidgetItem(f"第{t['idx'] + 1}字"))
+            table.setItem(i, 3, QTableWidgetItem(f["guess"]))
+            table.setItem(i, 4, QTableWidgetItem(str(f["dist"])))
+            checks.append(cb)
+        lay.addWidget(table)
+        btns = QHBoxLayout()
+        ok = QPushButton("采用勾选的")
+        ok.clicked.connect(dlg.accept)
+        no = QPushButton("算了")
+        no.clicked.connect(dlg.reject)
+        btns.addStretch(1)
+        btns.addWidget(no)
+        btns.addWidget(ok)
+        lay.addLayout(btns)
+        if dlg.exec() != QDialog.Accepted:
+            return
+
+        by_page: dict[str, list] = {}
+        for f, cb in zip(found, checks):
+            if cb.checkState() == Qt.Checked:
+                t = f["t"]
+                by_page.setdefault(t["page_id"], []).append((t["idx"], f["guess"]))
+        n = 0
+        for pid, items in by_page.items():
+            page = db.load_page(pid)
+            if not page:
+                continue
+            chars = page["chars"]
+            for idx, guess in items:
+                if 0 <= idx < len(chars):
+                    old = chars[idx].get("t", "")
+                    chars[idx]["t"] = guess
+                    chars[idx]["orig"] = old
+                    chars[idx]["st"] = "fixed"
+                    db.add_edit(pid, idx, "autofill", old, guess)
+                    n += 1
+            db.save_page(pid, chars=chars)
+        self.reload_tree()
+        if self.cur_page:
+            self.cur_page = db.load_page(self.cur_page["id"])
+            self.refresh_view()
+        self.status.setText(f"整本补全：填了 {n} 个字")
 
     def search_similar(self) -> None:
         idx = self.current_idx()
