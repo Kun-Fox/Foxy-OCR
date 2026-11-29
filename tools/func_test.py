@@ -1,9 +1,13 @@
-"""功能回归：标注、入库、检索、跳转、确认。"""
+"""功能回归：标注、入库、检索、跳转、确认。用独立数据目录，不污染正式库。"""
 import os
+import shutil
 import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["FOXY_DATA"] = str(Path(__file__).resolve().parent.parent / "data" / "_test")
+if Path(os.environ["FOXY_DATA"]).exists():
+    shutil.rmtree(os.environ["FOXY_DATA"], ignore_errors=True)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -14,7 +18,7 @@ SRC = r"D:\小说\日记\18\18001.png"
 SRC2 = r"D:\小说\日记\18\18002.png"
 
 app = QApplication(sys.argv)
-bid = db.books()[0]["id"] if db.books() else db.add_book("测试本", seq=1)
+bid = db.add_book("测试本", seq=1)
 if not db.pages_of(bid):
     pipeline.import_one(bid, SRC, 1, print)
 

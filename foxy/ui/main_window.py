@@ -95,6 +95,12 @@ class MainWindow(QMainWindow):
         act_lib = QAction("入库", self)
         act_lib.setShortcut("Ctrl+L")
         act_lib.triggered.connect(self.save_current_char)
+        self.act_autolib = QAction("改字自动入库", self)
+        self.act_autolib.setCheckable(True)
+        self.act_autolib.setChecked(db.get_setting("auto_lib", "0") == "1")
+        self.act_autolib.toggled.connect(
+            lambda on: db.set_setting("auto_lib", "1" if on else "0")
+        )
         act_sim = QAction("找相似", self)
         act_sim.setShortcut("Ctrl+Shift+L")
         act_sim.triggered.connect(self.search_similar)
@@ -122,14 +128,20 @@ class MainWindow(QMainWindow):
         act_area.toggled.connect(self.toggle_area_mode)
         act_export = QAction("导出 Markdown", self)
         act_export.triggered.connect(self.export_markdown)
+        act_find = QAction("全局检索", self)
+        act_find.setShortcut("Ctrl+F")
+        act_find.triggered.connect(self.global_search)
+        act_help = QAction("帮助", self)
+        act_help.setShortcut("F1")
+        act_help.triggered.connect(self.show_help)
 
         for a in (act_book, act_import, act_redo, act_confirm, act_edit, act_save):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_unknown, act_del, act_keep, act_lib, act_sim, act_boxes):
+        for a in (act_unknown, act_del, act_keep, act_lib, act_sim, self.act_autolib, act_boxes):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_prev, act_next, act_back, act_note, act_diff, act_area, act_export):
+        for a in (act_prev, act_next, act_back, act_note, act_diff, act_area, act_export, act_find, act_help):
             tb.addAction(a)
 
         self.tree = QTreeWidget()
@@ -344,6 +356,8 @@ class MainWindow(QMainWindow):
                         c["st"] = "fixed"
                         c["orig"] = c.get("orig") or c["t"]
                         db.add_edit(self.cur_page["id"], ci, "fix", c["t"], nt)
+                        if self.act_autolib.isChecked():
+                            self._auto_lib(ci, nt)
                     c["t"] = nt
                     c["line"] = line
                     new_chars.append(c)
@@ -447,6 +461,21 @@ class MainWindow(QMainWindow):
         label = {"unknown": "标为无法确认", "deleted": "标为删除", "wrong_kept": "标为错字保留"}.get(st, st)
         self.refresh_view(select=idx)
         self.status.setText(f"第 {idx + 1} 字已{label}")
+
+    def _auto_lib(self, idx: int, text: str) -> None:
+        """改完字后自动把这张高清字图存进字库（同一页同位置同字只存一次）。"""
+        if not text or text == "△" or not self.cur_page:
+            return
+        if not (0 <= idx < len(self.chars)):
+            return
+        dup = db.one("SELECT id FROM char_lib WHERE page_id=? AND char_idx=? AND ch=?",
+                     (self.cur_page["id"], idx, text))
+        if dup:
+            return
+        p = self._crop_to_lib(idx, text)
+        if p:
+            ph = pipeline.dhash(str(p))
+            db.add_char_image(text, str(p), self.cur_page["id"], idx, phash=ph, source="auto")
 
     def save_current_char(self) -> None:
         idx = self.current_idx()
@@ -628,6 +657,10 @@ class MainWindow(QMainWindow):
             m.addAction("标为错字保留（Ctrl+K）", lambda: self.mark_status("wrong_kept"))
             m.addAction("恢复正常", lambda: self.mark_status("ok"))
             m.addSeparator()
+            m.addAction("与右边一个字对调", lambda: self.swap_chars(idx, idx + 1))
+            m.addAction("与左边一个字对调", lambda: self.swap_chars(idx, idx - 1))
+            m.addAction("此框改为图表区（不参与文字）", lambda: self.mark_as_figure(idx))
+            m.addSeparator()
         m.addAction("显示 / 隐藏所有框（Ctrl+B）", lambda: self.image.toggle_boxes())
         m.addAction("重跑本页 OCR", self.redo_ocr)
         m.addAction("替换本页图片…", self.replace_image)
@@ -635,6 +668,35 @@ class MainWindow(QMainWindow):
         m.addAction("标为重点日期", self.toggle_star_page)
         m.addAction("标记本页为特殊", self.mark_special)
         m.exec(gpos)
+
+    def swap_chars(self, i: int, j: int) -> None:
+        """对调两个字：只换文字，框留在原位（框记录的是“写在哪”）。"""
+        if not (0 <= i < len(self.chars) and 0 <= j < len(self.chars)):
+            return
+        a, b = self.chars[i], self.chars[j]
+        ta, tb = a.get("t", ""), b.get("t", "")
+        a["t"], b["t"] = tb, ta
+        for c, before, after in ((a, tb, ta), (b, ta, tb)):
+            if before != after:
+                c["st"] = "fixed"
+                c.setdefault("orig", before)
+                db.add_edit(self.cur_page["id"], self.chars.index(c), "swap", before, after)
+        self.dirty = True
+        self.refresh_view(select=j)
+        self.status.setText("已对调两个字（记得保存）")
+
+    def mark_as_figure(self, idx: int) -> None:
+        """这个框其实是手绘图/表格，不当作文字。"""
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        c["orig"] = c.get("t", "")
+        c["t"] = ""
+        c["st"] = "figure"
+        db.add_edit(self.cur_page["id"], idx, "figure", c["orig"], "")
+        self.dirty = True
+        self.refresh_view()
+        self.status.setText("已改为图表区：不进入文字，可再用“框选图表”单独存档")
 
     def toggle_star_page(self) -> None:
         if not self.cur_page:
@@ -864,6 +926,53 @@ class MainWindow(QMainWindow):
             db.add_char_image(c["t"], path, self.cur_page["id"], idx, source="manual")
             self.status.setText(f"“{c['t']}”已入库")
 
+    # ---------------- 全局检索 / 帮助 ----------------
+    def global_search(self) -> None:
+        kw, ok = QInputDialog.getText(self, "全局检索", "关键词（文字或日期，例如“成绩”“2023.01”）：")
+        kw = (kw or "").strip()
+        if not ok or not kw:
+            return
+        hits: list[tuple[str, str]] = []
+        for b in db.books():
+            for p in db.pages_of(b["id"]):
+                page = db.load_page(p["id"])
+                if not page:
+                    continue
+                t, _, _ = build_text(page["chars"])
+                date = p["date"] or ""
+                if kw in t or kw in date:
+                    i = t.find(kw)
+                    snip = t[max(0, i - 12): i + 30].replace("\n", " ") if i >= 0 else t[:40].replace("\n", " ")
+                    hits.append((p["id"], f"{date or '第 %d 页' % p['page_no']}   {snip}"))
+        if not hits:
+            QMessageBox.information(self, "没有结果", f"没有找到“{kw}”。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"“{kw}” · {len(hits)} 处")
+        dlg.resize(760, 460)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget()
+        for pid, label in hits:
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, pid)
+            lst.addItem(it)
+        lst.itemDoubleClicked.connect(lambda it: (self.jump_to(it.data(Qt.UserRole)), dlg.accept()))
+        lay.addWidget(lst)
+        dlg.exec()
+
+    def show_help(self) -> None:
+        QMessageBox.information(
+            self, "快捷键与用法",
+            "点图上的字 → 右边对应文字高亮；点右边的字 → 图上框高亮。\n"
+            "鼠标停在图上某字 → 右边淡淡标出它。\n\n"
+            "Ctrl+U 无法确认（存图+占位△）   Del 标记删除\n"
+            "Ctrl+K 错字保留   Ctrl+L 入库    Ctrl+Shift+L 找相似\n"
+            "Ctrl+B 显示/隐藏所有框   Ctrl+D 对照修改   Ctrl+S 保存\n"
+            "Alt+←/→ 上一页/下一页   Alt+↑ 返回刚才那页\n\n"
+            "框编辑模式：拖动框移动，拖角改大小。\n"
+            "右键：对调左右字、把框改成图表区、替换图片、重跑 OCR、备注、重点日期。",
+        )
+
 
 # ---------------- helpers ----------------
 
@@ -883,6 +992,10 @@ def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
     offset = 0
     line = None
     for c in chars:
+        if c.get("st") == "figure":
+            # 图表区不产出文字，但保留一个零长度位置，保证下标与 chars 对齐
+            positions.append(offset)
+            continue
         ln = c.get("line", 0)
         if ln != line:
             if out:

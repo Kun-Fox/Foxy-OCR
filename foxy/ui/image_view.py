@@ -11,6 +11,7 @@ STATUS_COLOR = {
     "deleted": QColor(150, 150, 150, 200),
     "unknown": QColor(245, 140, 20, 235),
     "wrong_kept": QColor(175, 80, 220, 215),
+    "figure": QColor(120, 120, 120, 190),
 }
 
 
