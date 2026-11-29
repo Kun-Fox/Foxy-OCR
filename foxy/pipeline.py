@@ -43,9 +43,12 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
         if progress:
             progress("取行框…")
         boxes = azlayout.line_boxes(str(out), config.DEFAULT_KEYS)
-        # 行数对不上就不用，免得整体错位
+        # 行数常差一两行：合并/劈开对齐，行数差太多才整页放弃
         if boxes and len(boxes) != len(lines):
-            boxes = None
+            if abs(len(boxes) - len(lines)) <= max(3, len(lines) // 4):
+                boxes = azlayout.fit_count(boxes, len(lines))
+            else:
+                boxes = None
     return layout.split_page(gray, str(out), ok, lines, boxes)
 
 

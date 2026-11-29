@@ -200,6 +200,23 @@ def update_book(book_id: str, title: str | None = None, year: int | None = None,
     x(f"UPDATE books SET {','.join(sets)} WHERE id=?", args)
 
 
+def unknown_chars(book_id: str) -> list[dict]:
+    """整本里所有“待确认”的字，供字库自动补全用。"""
+    out = []
+    for p in pages_of(book_id):
+        page = load_page(p["id"])
+        if not page:
+            continue
+        for i, c in enumerate(page["chars"]):
+            if c.get("st") == "unknown":
+                out.append({
+                    "page_id": p["id"], "page_no": p["page_no"],
+                    "date": page.get("date") or "", "idx": i,
+                    "ch": c, "image": page["image_path"],
+                })
+    return out
+
+
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
               status: str | None = None, note: str | None = None, engine: str | None = None,
               date: str | None = None) -> None:

@@ -85,3 +85,20 @@ def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, in
         ys = [bb[i] / scale for i in (1, 3, 5, 7)]
         out.append((int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))))
     return out or None
+
+def fit_count(boxes: list[tuple[int, int, int, int]], n: int) -> list[tuple[int, int, int, int]] | None:
+    """Azure 的行数和 OCR 行数常常差一两行：多了就合并挨得最近的两行，少了就劈开最高的一行。"""
+    if not boxes or n <= 0:
+        return None
+    boxes = sorted(boxes, key=lambda b: (b[1] + b[3]) / 2)
+    while len(boxes) > n:
+        gaps = [(boxes[i + 1][1] - boxes[i][3], i) for i in range(len(boxes) - 1)]
+        _, i = min(gaps)
+        a, b = boxes[i], boxes[i + 1]
+        boxes[i:i + 2] = [(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))]
+    while len(boxes) < n:
+        i = max(range(len(boxes)), key=lambda k: boxes[k][3] - boxes[k][1])
+        x0, y0, x1, y1 = boxes[i]
+        mid = (y0 + y1) // 2
+        boxes[i:i + 1] = [(x0, y0, x1, mid), (x0, mid, x1, y1)]
+    return boxes
