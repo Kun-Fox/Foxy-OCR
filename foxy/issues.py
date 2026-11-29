@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from . import db
 
-KINDS = ["unknown", "deleted", "wrong_kept", "fixed"]
-NAMES = {"unknown": "待确认", "deleted": "已删除", "wrong_kept": "错字保留", "fixed": "已改字"}
+KINDS = ["unknown", "deleted", "wrong_kept", "fixed", "notes"]
+NAMES = {"unknown": "待确认", "deleted": "已删除", "wrong_kept": "错字保留",
+         "fixed": "已改字", "notes": "页面备注"}
 
 
 def collect_issues(book_id: str) -> dict[str, list[tuple[str, int, str]]]:
@@ -14,6 +15,10 @@ def collect_issues(book_id: str) -> dict[str, list[tuple[str, int, str]]]:
         if not page:
             continue
         label = p["date"] or f"第 {p['page_no']} 页"
+        note = (page["note"] or "").strip()
+        if note:
+            first = note.splitlines()[0]
+            groups["notes"].append((p["id"], 0, f"{label} · {first}"))
         for i, c in enumerate(page["chars"]):
             st = c.get("st")
             if st in groups:

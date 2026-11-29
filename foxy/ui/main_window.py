@@ -1283,7 +1283,8 @@ class MainWindow(QMainWindow):
         if not book_id:
             return
         groups = issues.collect_issues(book_id)
-        titles = [("unknown", "待确认"), ("deleted", "已删除"), ("wrong_kept", "错字保留"), ("fixed", "已改字")]
+        titles = [("unknown", "待确认"), ("deleted", "已删除"), ("wrong_kept", "错字保留"),
+                  ("fixed", "已改字"), ("notes", "页面备注")]
         dlg = QDialog(self)
         dlg.setWindowTitle("问题清单")
         dlg.resize(720, 480)
