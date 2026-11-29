@@ -292,6 +292,13 @@ class MainWindow(QMainWindow):
         act_auto_next.setChecked(db.get_setting("auto_next", "1") == "1")
         act_auto_next.toggled.connect(lambda on: db.set_setting("auto_next", "1" if on else "0"))
         m_page.addAction(act_auto_next)
+
+        act_az = QAction("用 Azure 行框校正版面", self)
+        act_az.setCheckable(True)
+        act_az.setChecked(db.get_setting("azure_boxes", "1") == "1")
+        act_az.setToolTip("重跑 OCR 时额外取一次行框，字框才会贴住行；没配 Azure 密钥时无效")
+        act_az.toggled.connect(lambda on: db.set_setting("azure_boxes", "1" if on else "0"))
+        m_page.addAction(act_az)
         act_next_issue = QAction("下一个待处理字", self)
         act_next_issue.setShortcut("F3")
         act_next_issue.triggered.connect(lambda: self.next_issue(1))
