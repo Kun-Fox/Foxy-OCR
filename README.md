@@ -180,3 +180,7 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --add-data "foxy;foxy" main.py
 ## 许可
 
 私有项目，暂未指定许可证。
+
+## 使用说明
+
+详细流程（拍照 → 导入 → 校对 → 导出）见 [docs/使用说明.md](docs/使用说明.md)。
