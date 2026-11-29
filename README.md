@@ -129,7 +129,7 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --add-data "foxy;foxy" main.py
 
 | 键 | 作用 |
 | --- | --- |
-| `Ctrl+Enter` | 确认本页 |
+| `Ctrl+Enter` | 确认本页（默认确认完自动翻到下一张未确认的，可在「页面」菜单关掉） |
 | `Ctrl+S` | 保存 |
 | `Ctrl+U` | 标为无法确认（存图 + 占位 △） |
 | `Del` | 标为删除 |
@@ -139,6 +139,7 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --add-data "foxy;foxy" main.py
 | `Ctrl+B` | 显示 / 隐藏所有框 |
 | `Ctrl+Shift+N` | 画字框（补漏字） |
 | `Ctrl+D` | 对照修改 |
+| `F3 / Shift+F3` | 跳到下一个 / 上一个待处理的字（无法确认、删除、错字保留、图表区） |
 | `Ctrl+F` | 全局检索 |
 | `Alt+← / →` | 上一页 / 下一页 |
 | `Alt+↑` | 返回上一个查看的页 |

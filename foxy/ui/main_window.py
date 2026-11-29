@@ -239,6 +239,15 @@ class MainWindow(QMainWindow):
         act_auto_next.setChecked(db.get_setting("auto_next", "1") == "1")
         act_auto_next.toggled.connect(lambda on: db.set_setting("auto_next", "1" if on else "0"))
         m_page.addAction(act_auto_next)
+        act_next_issue = QAction("下一个待处理字", self)
+        act_next_issue.setShortcut("F3")
+        act_next_issue.triggered.connect(lambda: self.next_issue(1))
+        act_prev_issue = QAction("上一个待处理字", self)
+        act_prev_issue.setShortcut("Shift+F3")
+        act_prev_issue.triggered.connect(lambda: self.next_issue(-1))
+        m_page.addSeparator()
+        m_page.addAction(act_next_issue)
+        m_page.addAction(act_prev_issue)
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
@@ -514,6 +523,22 @@ class MainWindow(QMainWindow):
         if 0 <= idx < len(self.cur_positions):
             self.text.highlight(self.cur_positions[idx], 1)
             self.text.setFocus()
+
+    def next_issue(self, step: int = 1) -> None:
+        """在待处理的字之间跳：F3 下一个，Shift+F3 上一个。"""
+        bad = [i for i, c in enumerate(self.chars)
+               if c.get("st", "ok") in ("unknown", "deleted", "wrong_kept", "figure")]
+        if not bad:
+            self.status.setText("本页没有待处理的字")
+            return
+        cur = self.current_idx()
+        if step > 0:
+            nxt = next((i for i in bad if i > cur), bad[0])
+        else:
+            before = [i for i in bad if i < cur]
+            nxt = before[-1] if before else bad[-1]
+        self.image.select(nxt)
+        self.on_image_char(nxt)
 
     def on_image_hover(self, idx: int) -> None:
         if 0 <= idx < len(getattr(self, "cur_positions", [])):
