@@ -13,11 +13,17 @@ import numpy as np
 import cv2
 
 
+_BAD_IMAGE = (
+    "读不了这张图：{path}\n"
+    "常见原因：手机拍的 HEIC/HEIF，或者文件没拷完整。"
+    "用相册「导出为 JPG」/截图后再导入就行。")
+
+
 def imread_gray(path: str) -> np.ndarray:
     data = np.fromfile(path, dtype=np.uint8)  # 兼容后缀与实际格式不一致
     img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
     if img is None:
-        raise ValueError(f"无法读取图片: {path}")
+        raise ValueError(_BAD_IMAGE.format(path=path))
     return img
 
 
@@ -25,7 +31,7 @@ def imread_color(path: str) -> np.ndarray:
     data = np.fromfile(path, dtype=np.uint8)
     img = cv2.imdecode(data, cv2.IMREAD_COLOR)
     if img is None:
-        raise ValueError(f"无法读取图片: {path}")
+        raise ValueError(_BAD_IMAGE.format(path=path))
     return img
 
 
