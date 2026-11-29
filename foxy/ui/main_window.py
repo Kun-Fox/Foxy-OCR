@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QComboBox, QMenu, QApplication,
-    QDialog, QPlainTextEdit, QTabWidget,
+    QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem,
 )
 
 from .. import db, issues, pipeline, similar
@@ -286,6 +286,9 @@ class MainWindow(QMainWindow):
         act_issues = QAction("问题清单…", self)
         act_issues.triggered.connect(self.show_issues)
         m_view.addAction(act_issues)
+        act_stats = QAction("进度总览…", self)
+        act_stats.triggered.connect(self.show_stats)
+        m_view.addAction(act_stats)
 
         m_help = mb.addMenu("帮助")
         m_help.addAction(act_help)
@@ -881,6 +884,46 @@ class MainWindow(QMainWindow):
         lst.itemDoubleClicked.connect(lambda it: (self.jump_to(*it.data(Qt.UserRole)), dlg.accept()))
         lay.addWidget(QLabel("双击跳到这个字所在的页；数字越小越像。"))
         lay.addWidget(lst)
+        dlg.exec()
+
+    def stats_rows(self) -> list[list]:
+        """每本一行：[标题, 页数, 已确认, 待确认, 删除, 错字保留]，最后一行是合计。"""
+        rows = []
+        tot = [0, 0, 0, 0, 0]
+        for b in db.books():
+            pages = db.pages_of(b["id"])
+            g = issues.collect_issues(b["id"])
+            vals = [len(pages), sum(1 for r in pages if r["status"] == "done"),
+                    len(g["unknown"]), len(g["deleted"]), len(g["wrong_kept"])]
+            for i, v in enumerate(vals):
+                tot[i] += v
+            rows.append([b["title"], *vals])
+        rows.append(["合计", *tot])
+        return rows
+
+    def show_stats(self) -> None:
+        """进度总览：每本多少页、确认了多少、还剩多少要处理。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("进度总览")
+        dlg.resize(720, 420)
+        lay = QVBoxLayout(dlg)
+        tbl = QTableWidget(0, 6)
+        tbl.setHorizontalHeaderLabels(["本子", "页数", "已确认", "待确认字", "删除字", "错字保留"])
+        tbl.horizontalHeader().setStretchLastSection(True)
+        tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        for row in self.stats_rows():
+            r = tbl.rowCount()
+            tbl.insertRow(r)
+            for c, v in enumerate(row):
+                it = QTableWidgetItem(str(v))
+                if row[0] == "合计":
+                    it.setForeground(QColor("#c0392b"))
+                tbl.setItem(r, c, it)
+        tbl.resizeColumnsToContents()
+        lay.addWidget(tbl)
+        btn = QPushButton("关闭")
+        btn.clicked.connect(dlg.accept)
+        lay.addWidget(btn, 0, Qt.AlignRight)
         dlg.exec()
 
     def show_issues(self) -> None:
