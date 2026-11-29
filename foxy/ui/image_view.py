@@ -16,6 +16,7 @@ STATUS_COLOR = {
 
 class ImageView(QGraphicsView):
     charClicked = Signal(int)
+    hovered = Signal(int)
     boxChanged = Signal(int, int, int, int)   # idx, x0, y0, x1, y1
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
@@ -180,7 +181,18 @@ class ImageView(QGraphicsView):
             d = self.mapToScene(ev.position().toPoint()) - origin
             self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
             return
+        item = self.itemAt(ev.position().toPoint())
+        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1
+        if idx != getattr(self, "_hover", -2):
+            self._hover = idx
+            self.hovered.emit(idx)
         super().mouseMoveEvent(ev)
+
+    def leaveEvent(self, ev):
+        if getattr(self, "_hover", -2) != -1:
+            self._hover = -1
+            self.hovered.emit(-1)
+        super().leaveEvent(ev)
 
     def mouseReleaseEvent(self, ev):
         if self._area_start is not None and self._area_item is not None:

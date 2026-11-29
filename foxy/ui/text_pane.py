@@ -42,6 +42,21 @@ class TextPane(QTextEdit):
         self.setTextCursor(cur)
         self._suppress = False
 
+    def set_hover(self, start: int, length: int = 1) -> None:
+        """图上悬停时，用浅黄底标出对应文字，不动光标。"""
+        sel = QTextEdit.ExtraSelection()
+        cur = QTextCursor(self.document())
+        cur.setPosition(max(0, start))
+        cur.setPosition(max(0, start) + max(0, length), QTextCursor.KeepAnchor)
+        sel.cursor = cur
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor(255, 232, 140))
+        sel.format = fmt
+        self.setExtraSelections([sel] if length > 0 else [])
+
+    def clear_hover(self) -> None:
+        self.setExtraSelections([])
+
     def cursor_pos(self) -> int:
         return self.textCursor().position()
 

@@ -145,6 +145,7 @@ class MainWindow(QMainWindow):
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
         self.image.areaSelected.connect(self.on_area)
+        self.image.hovered.connect(self.on_image_hover)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.image)
@@ -179,6 +180,12 @@ class MainWindow(QMainWindow):
         btn = QPushButton("检索")
         btn.clicked.connect(self.search_lib)
         row.addWidget(btn)
+        row2 = QHBoxLayout()
+        btn_fill = QPushButton("字库补全本页")
+        btn_fill.setToolTip("用字库里最相似的笔迹自动填“待确认”字，填完仍可人工复核")
+        btn_fill.clicked.connect(self.auto_fill_from_lib)
+        row2.addWidget(btn_fill)
+        lv.addLayout(row2)
         lv.addLayout(row)
         self.lib_list = QListWidget()
         self.lib_list.setViewMode(QListWidget.IconMode)
@@ -269,6 +276,12 @@ class MainWindow(QMainWindow):
         if 0 <= idx < len(self.cur_positions):
             self.text.highlight(self.cur_positions[idx], 1)
             self.text.setFocus()
+
+    def on_image_hover(self, idx: int) -> None:
+        if 0 <= idx < len(getattr(self, "cur_positions", [])):
+            self.text.set_hover(self.cur_positions[idx], 1)
+        else:
+            self.text.clear_hover()
 
     def on_text_cursor(self, pos: int) -> None:
         idx = self.char_at_pos(pos)
@@ -450,6 +463,58 @@ class MainWindow(QMainWindow):
             ph = pipeline.dhash(str(p))
             db.add_char_image(c["t"], str(p), self.cur_page["id"], idx, phash=ph, source="manual")
             self.status.setText(f"“{c['t']}”已入库")
+
+    def auto_fill_from_lib(self) -> None:
+        """用字库里最相似的笔迹补全本页的“待确认”字。"""
+        if not self.cur_page:
+            return
+        lib = [r for r in db.chars_with_phash() if r["phash"]]
+        if not lib:
+            QMessageBox.information(self, "字库为空", "字库里还没有带指纹的样本，先入库一些字再来。")
+            return
+        targets = [i for i, c in enumerate(self.chars) if c.get("st") == "unknown"]
+        if not targets:
+            QMessageBox.information(self, "没有待确认字", "本页没有标记为“待确认”的字。")
+            return
+        if QMessageBox.question(
+            self, "字库补全",
+            f"本页 {len(targets)} 个待确认字，将按笔迹相似度从 {len(lib)} 条样本里找最接近的一个填入。\n"
+            "补全后会标为“已改字”，请再复核一遍。继续？"
+        ) != QMessageBox.Yes:
+            return
+        img = str(pipeline.page_image_path(self.cur_page["id"]))
+        tmp = Path("data/cache/_tmp_auto.png")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        filled = 0
+        for i in targets:
+            ch = self.chars[i]
+            if not ch.get("x1", 0) > ch.get("x0", 0):
+                continue
+            pipeline.crop_char(img, ch, str(tmp))
+            if not tmp.exists():
+                continue
+            h = pipeline.dhash(str(tmp))
+            best = None
+            for r in lib:
+                d = bin(int(h, 16) ^ int(r["phash"], 16)).count("1")
+                if best is None or d < best[0]:
+                    best = (d, r)
+                elif d == best[0] and r["ch"] != best[1]["ch"]:
+                    best = (d, r)
+            if not best or best[0] > 6:
+                continue
+            ch["t"] = best[1]["ch"]
+            ch["st"] = "fixed"
+            ch["orig"] = "△"
+            db.add_edit(self.cur_page["id"], i, "auto_fill", "△", ch["t"], ch["t"])
+            filled += 1
+        tmp.unlink(missing_ok=True)
+        if filled:
+            self.dirty = True
+            db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+            self.refresh_view()
+            self.refresh_pending()
+        self.status.setText(f"字库补全：{filled}/{len(targets)} 个字")
 
     def search_similar(self) -> None:
         idx = self.current_idx()
