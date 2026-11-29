@@ -50,7 +50,10 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Foxy-OCR — 日记校对")
-        self.resize(1280, 820)
+        # 高分屏上 1280 逻辑像素会超出屏幕，按可用区域收一下
+        from PySide6.QtWidgets import QApplication
+        avail = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1280, int(avail.width() * 0.96)), min(820, int(avail.height() * 0.94)))
         self.chars: list[dict] = []
         self.lines: list[dict] = []
         self.cur_page: dict | None = None
@@ -65,6 +68,9 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(bytes.fromhex(geo))
             except Exception:  # noqa: BLE001
                 pass
+        if self.width() > avail.width() or self.height() > avail.height():
+            self.resize(min(self.width(), int(avail.width() * 0.96)),
+                        min(self.height(), int(avail.height() * 0.94)))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
