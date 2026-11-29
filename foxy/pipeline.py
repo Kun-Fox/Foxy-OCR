@@ -1,12 +1,26 @@
 """把一张照片变成可校对的一页：OCR → 版面切分 → 存库。"""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import cv2
 
 from . import db, layout, ocr
 from .config import CACHE_DIR
+
+DATE_RE = re.compile(r"(20\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})")
+
+
+def parse_date(lines: list[str]) -> str:
+    """从页首几行里找 'Date: 2023.1.29' 这样的日期。"""
+    for ln in lines[:4]:
+        m = DATE_RE.search(ln)
+        if m:
+            y, mo, d = (int(x) for x in m.groups())
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{mo:02d}-{d:02d}"
+    return ""
 
 
 def page_image_path(page_id: str) -> Path:
@@ -22,11 +36,11 @@ def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
         progress(f"{src_path.name}: 识别中…")
     lines = ocr.transcribe(str(src_path))
     page = layout.prepare(str(src_path), str(out), lines)
-    save_layout(pid, page, engine="qwen3.5-ocr")
+    save_layout(pid, page, engine="qwen3.5-ocr", date=parse_date(lines))
     return pid
 
 
-def save_layout(pid: str, page: dict, engine: str = "") -> None:
+def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
     chars = []
     for li, ln in enumerate(page["lines"]):
         for c in ln["chars"]:
@@ -34,7 +48,7 @@ def save_layout(pid: str, page: dict, engine: str = "") -> None:
                           "y0": ln["y0"], "y1": ln["y1"], "line": li, "st": "ok"})
     lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
              for ln in page["lines"]]
-    db.save_page(pid, lines=lines, chars=chars, engine=engine)
+    db.save_page(pid, lines=lines, chars=chars, engine=engine, date=date)
 
 
 def redo_ocr(pid: str, progress=None) -> None:
@@ -46,7 +60,7 @@ def redo_ocr(pid: str, progress=None) -> None:
     lines = ocr.transcribe(page["image_path"])
     out = page_image_path(pid)
     p = layout.prepare(page["image_path"], str(out), lines)
-    save_layout(pid, p, engine="qwen3.5-ocr")
+    save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
 
 
 def crop_char(image_path: str, ch: dict, out_path: str, pad: int = 4) -> str:
@@ -59,6 +73,21 @@ def crop_char(image_path: str, ch: dict, out_path: str, pad: int = 4) -> str:
     if x1 <= x0 or y1 <= y0:
         return ""
     ok, buf = cv2.imencode(".png", img[y0:y1, x0:x1], [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    if not ok:
+        return ""
+    Path(out_path).write_bytes(buf.tobytes())
+    return out_path
+
+
+def crop_region(image_path: str, box: tuple[int, int, int, int], out_path: str) -> str:
+    img = layout.imread_color(image_path)
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = box
+    x0, x1 = max(0, min(x0, w)), max(0, min(x1, w))
+    y0, y1 = max(0, min(y0, h)), max(0, min(y1, h))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return ""
+    ok, buf = cv2.imencode(".png", img[y0:y1, x0:x1])
     if not ok:
         return ""
     Path(out_path).write_bytes(buf.tobytes())

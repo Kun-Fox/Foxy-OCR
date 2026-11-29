@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS pages (
     height      INTEGER DEFAULT 0,
     status      TEXT DEFAULT 'pending',   -- pending | done | special
     note        TEXT DEFAULT '',
+    date        TEXT DEFAULT '',
+    star        INTEGER DEFAULT 0,
     engine      TEXT DEFAULT '',
     lines_json  TEXT DEFAULT '[]',
     chars_json  TEXT DEFAULT '[]',
@@ -55,8 +57,7 @@ CREATE TABLE IF NOT EXISTS char_lib (
     note        TEXT DEFAULT '',
     created_at  REAL
 );
-CREATE TABLE IF NOT EXISTS edits (
-    id          TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS edits (    id          TEXT PRIMARY KEY,
     page_id     TEXT,
     char_idx    INTEGER,
     kind        TEXT,
@@ -67,6 +68,14 @@ CREATE TABLE IF NOT EXISTS edits (
 CREATE TABLE IF NOT EXISTS settings (
     key         TEXT PRIMARY KEY,
     value       TEXT
+);
+CREATE TABLE IF NOT EXISTS figures (
+    id          TEXT PRIMARY KEY,
+    page_id     TEXT,
+    x0 INTEGER, y0 INTEGER, x1 INTEGER, y1 INTEGER,
+    path        TEXT NOT NULL,
+    note        TEXT DEFAULT '',
+    created_at  REAL
 );
 CREATE INDEX IF NOT EXISTS idx_pages_book ON pages(book_id, page_no);
 CREATE INDEX IF NOT EXISTS idx_lib_ch ON char_lib(ch);
@@ -90,6 +99,11 @@ def conn() -> sqlite3.Connection:
             _conn.row_factory = sqlite3.Row
             _conn.execute("PRAGMA journal_mode=WAL")
             _conn.executescript(SCHEMA)
+            cols = {r["name"] for r in _conn.execute("PRAGMA table_info(pages)")}
+            if "date" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN date TEXT DEFAULT ''")
+            if "star" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN star INTEGER DEFAULT 0")
             _conn.commit()
         return _conn
 
@@ -150,7 +164,8 @@ def add_page(book_id: str, page_no: int, image_path: str, width: int = 0, height
 
 
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
-              status: str | None = None, note: str | None = None, engine: str | None = None) -> None:
+              status: str | None = None, note: str | None = None, engine: str | None = None,
+              date: str | None = None) -> None:
     sets, args = [], []
     if lines is not None:
         sets.append("lines_json=?"); args.append(json.dumps(lines, ensure_ascii=False))
@@ -160,6 +175,8 @@ def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
         sets.append("status=?"); args.append(status)
     if note is not None:
         sets.append("note=?"); args.append(note)
+    if date is not None:
+        sets.append("date=?"); args.append(date)
     if engine is not None:
         sets.append("engine=?"); args.append(engine)
     sets.append("updated_at=?"); args.append(now())
@@ -220,6 +237,24 @@ def add_edit(page_id: str, char_idx: int, kind: str, before: str, after: str) ->
 
 def edits_of(page_id: str) -> list[sqlite3.Row]:
     return q("SELECT * FROM edits WHERE page_id=? ORDER BY ts", (page_id,))
+
+
+def toggle_star(pid: str) -> int:
+    r = one("SELECT star FROM pages WHERE id=?", (pid,))
+    v = 0 if (r and r["star"]) else 1
+    x("UPDATE pages SET star=? WHERE id=?", (v, pid))
+    return v
+
+
+def add_figure(page_id: str, path: str, box: tuple[int, int, int, int], note: str = "") -> str:
+    fid = uid()
+    x("INSERT INTO figures(id,page_id,x0,y0,x1,y1,path,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+      (fid, page_id, box[0], box[1], box[2], box[3], path, note, now()))
+    return fid
+
+
+def figures_of(page_id: str) -> list[sqlite3.Row]:
+    return q("SELECT * FROM figures WHERE page_id=? ORDER BY created_at", (page_id,))
 
 
 def get_setting(key: str, default: str = "") -> str:

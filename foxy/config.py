@@ -17,8 +17,9 @@ DB_PATH = DATA_DIR / "foxy.db"
 CROP_DIR = DATA_DIR / "chars"
 CACHE_DIR = DATA_DIR / "cache"
 THUMB_DIR = DATA_DIR / "thumbs"
+FIG_DIR = DATA_DIR / "figures"
 
-for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR):
+for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR, FIG_DIR):
     _p.mkdir(parents=True, exist_ok=True)
 
 

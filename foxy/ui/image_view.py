@@ -6,11 +6,11 @@ from PySide6.QtGui import QPixmap, QPen, QColor, QBrush, QPainter, QImage
 from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 
 STATUS_COLOR = {
-    "ok": QColor(70, 130, 220, 190),
-    "fixed": QColor(40, 170, 90, 210),
+    "ok": QColor(0, 190, 80, 210),
+    "fixed": QColor(0, 150, 235, 210),
     "deleted": QColor(150, 150, 150, 200),
-    "unknown": QColor(240, 150, 30, 220),
-    "wrong_kept": QColor(170, 90, 210, 200),
+    "unknown": QColor(245, 140, 20, 235),
+    "wrong_kept": QColor(175, 80, 220, 215),
 }
 
 
@@ -18,6 +18,7 @@ class ImageView(QGraphicsView):
     charClicked = Signal(int)
     boxChanged = Signal(int, int, int, int)   # idx, x0, y0, x1, y1
     contextRequested = Signal(int, object)    # idx, global pos
+    areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,7 +36,10 @@ class ImageView(QGraphicsView):
         self._move: tuple[int, QPointF, QRectF] | None = None
         self._drag_origin = QPointF()
         self._orig_rect: QRectF | None = None
-        self.show_boxes = True
+        self.show_boxes = False
+        self.area_mode = False
+        self._area_start: QPointF | None = None
+        self._area_item: QGraphicsRectItem | None = None
 
     # ---------------- data ----------------
     def set_page(self, image_path: str, chars: list[dict]) -> None:
@@ -65,10 +69,10 @@ class ImageView(QGraphicsView):
     def _pen_for(self, status: str, selected: bool) -> QPen:
         col = STATUS_COLOR.get(status, STATUS_COLOR["ok"])
         if selected:
-            p = QPen(QColor(255, 60, 60, 240), 2)
+            p = QPen(QColor(255, 45, 45), 3)
             p.setCosmetic(True)
             return p
-        p = QPen(col, 1)
+        p = QPen(col, 2)
         p.setCosmetic(True)
         if status == "deleted":
             p.setStyle(Qt.DashLine)
@@ -84,10 +88,14 @@ class ImageView(QGraphicsView):
         if self.current != -1 and self.current < len(self.rects):
             r = self.rects[self.current]
             r.setPen(self._pen_for(r.data(1) or "ok", False))
+            if not self.show_boxes:
+                r.setVisible(False)
         self.current = idx
         if 0 <= idx < len(self.rects):
-            self.rects[idx].setPen(self._pen_for(self.rects[idx].data(1) or "ok", True))
-            self.ensureVisible(self.rects[idx], 40, 40)
+            r = self.rects[idx]
+            r.setPen(self._pen_for(r.data(1) or "ok", True))
+            r.setVisible(True)
+            self.ensureVisible(r, 40, 40)
 
     def set_status_visual(self, idx: int, status: str) -> None:
         if 0 <= idx < len(self.rects):
@@ -115,6 +123,13 @@ class ImageView(QGraphicsView):
 
     # ---------------- interaction ----------------
     def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.area_mode:
+            self._area_start = self.mapToScene(ev.position().toPoint())
+            pen = QPen(QColor(255, 190, 40, 240), 2)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+            self._area_item = self.scene_.addRect(QRectF(self._area_start, self._area_start), pen)
+            return
         if ev.button() == Qt.LeftButton:
             item = self.itemAt(ev.position().toPoint())
             if isinstance(item, QGraphicsRectItem):
@@ -137,6 +152,10 @@ class ImageView(QGraphicsView):
         super().mousePressEvent(ev)
 
     def mouseMoveEvent(self, ev):
+        if self._area_start is not None and self._area_item is not None:
+            cur = self.mapToScene(ev.position().toPoint())
+            self._area_item.setRect(QRectF(self._area_start, cur).normalized())
+            return
         if self._resize:
             idx, edge = self._resize
             pos = self.mapToScene(ev.position().toPoint())
@@ -164,6 +183,14 @@ class ImageView(QGraphicsView):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        if self._area_start is not None and self._area_item is not None:
+            r = self._area_item.rect()
+            self.scene_.removeItem(self._area_item)
+            self._area_item = None
+            self._area_start = None
+            if r.width() > 8 and r.height() > 8:
+                self.areaSelected.emit(int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
+            return
         if self._resize:
             idx, _ = self._resize
             r = self.rects[idx].rect()

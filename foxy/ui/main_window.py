@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
-from PySide6.QtGui import QAction, QIcon, QPixmap, QKeySequence, QColor
+from PySide6.QtGui import QAction, QIcon, QPixmap, QKeySequence, QColor, QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QComboBox, QMenu, QApplication,
+    QDialog, QPlainTextEdit,
 )
 
 from .. import db, pipeline
@@ -99,7 +100,7 @@ class MainWindow(QMainWindow):
         act_sim.triggered.connect(self.search_similar)
         act_boxes = QAction("显示框", self)
         act_boxes.setCheckable(True)
-        act_boxes.setChecked(True)
+        act_boxes.setChecked(False)
         act_boxes.setShortcut("Ctrl+B")
         act_boxes.toggled.connect(self.toggle_boxes)
         act_note = QAction("页面备注", self)
@@ -113,6 +114,14 @@ class MainWindow(QMainWindow):
         act_back = QAction("返回", self)
         act_back.setShortcut("Alt+Up")
         act_back.triggered.connect(self.go_back)
+        act_diff = QAction("对照修改", self)
+        act_diff.setShortcut("Ctrl+D")
+        act_diff.triggered.connect(self.show_diff)
+        act_area = QAction("框选图表", self)
+        act_area.setCheckable(True)
+        act_area.toggled.connect(self.toggle_area_mode)
+        act_export = QAction("导出 Markdown", self)
+        act_export.triggered.connect(self.export_markdown)
 
         for a in (act_book, act_import, act_redo, act_confirm, act_edit, act_save):
             tb.addAction(a)
@@ -120,7 +129,7 @@ class MainWindow(QMainWindow):
         for a in (act_unknown, act_del, act_keep, act_lib, act_sim, act_boxes):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_prev, act_next, act_back, act_note):
+        for a in (act_prev, act_next, act_back, act_note, act_diff, act_area, act_export):
             tb.addAction(a)
 
         self.tree = QTreeWidget()
@@ -135,6 +144,7 @@ class MainWindow(QMainWindow):
         self.text.textEdited.connect(self.on_text_edited)
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
+        self.image.areaSelected.connect(self.on_area)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.image)
@@ -180,6 +190,30 @@ class MainWindow(QMainWindow):
         dock.setWidget(lib)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
 
+        dock2 = QDockWidget("待办", self)
+        todo = QWidget()
+        tv = QVBoxLayout(todo)
+        self.todo_list = QListWidget()
+        self.todo_list.itemDoubleClicked.connect(self.on_todo_click)
+        tv.addWidget(self.todo_list)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.clicked.connect(self.refresh_pending)
+        tv.addWidget(btn_refresh)
+        dock2.setWidget(todo)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock2)
+
+        dock3 = QDockWidget("图表", self)
+        figs = QWidget()
+        fv = QVBoxLayout(figs)
+        self.fig_list = QListWidget()
+        self.fig_list.setViewMode(QListWidget.IconMode)
+        self.fig_list.setIconSize(QSize(110, 110))
+        self.fig_list.setResizeMode(QListWidget.Adjust)
+        self.fig_list.itemDoubleClicked.connect(self.on_fig_click)
+        fv.addWidget(self.fig_list)
+        dock3.setWidget(figs)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock3)
+
         self.status = QLabel("就绪")
         self.statusBar().addWidget(self.status)
         self.page_label = QLabel("")
@@ -195,7 +229,11 @@ class MainWindow(QMainWindow):
             self.tree.addTopLevelItem(it)
             for p in db.pages_of(b["id"]):
                 mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
-                ch = QTreeWidgetItem([f"{mark}第 {p['page_no']} 页"])
+                if p["star"]:
+                    mark = "★" + mark.strip() + " " if mark.strip() else "★ "
+                date = (p["date"] or "").replace("-", ".")
+                label = f"{mark}{date} 第 {p['page_no']} 页" if date else f"{mark}第 {p['page_no']} 页"
+                ch = QTreeWidgetItem([label])
                 ch.setData(0, Qt.UserRole, ("page", p["id"]))
                 it.addChild(ch)
         self.tree.blockSignals(False)
@@ -224,6 +262,8 @@ class MainWindow(QMainWindow):
         self.text.set_page_text(text)
         self.dirty = False
         self._update_page_label()
+        self.refresh_pending()
+        self.refresh_figures()
 
     def on_image_char(self, idx: int) -> None:
         if 0 <= idx < len(self.cur_positions):
@@ -525,9 +565,36 @@ class MainWindow(QMainWindow):
             m.addSeparator()
         m.addAction("显示 / 隐藏所有框（Ctrl+B）", lambda: self.image.toggle_boxes())
         m.addAction("重跑本页 OCR", self.redo_ocr)
+        m.addAction("替换本页图片…", self.replace_image)
         m.addAction("页面备注…", self.edit_note)
+        m.addAction("标为重点日期", self.toggle_star_page)
         m.addAction("标记本页为特殊", self.mark_special)
         m.exec(gpos)
+
+    def toggle_star_page(self) -> None:
+        if not self.cur_page:
+            return
+        v = db.toggle_star(self.cur_page["id"])
+        self.cur_page = db.load_page(self.cur_page["id"])
+        self.reload_tree()
+        self.status.setText("已标为重点" if v else "已取消重点")
+
+    def replace_image(self) -> None:
+        if not self.cur_page:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "选择新照片", "", "图片 (*.png *.jpg *.jpeg)")
+        if not path:
+            return
+        if QMessageBox.question(self, "替换图片", "换图后会重新识别本页，覆盖现有文本与框，继续？") != QMessageBox.Yes:
+            return
+        db.save_page(self.cur_page["id"], status="pending")
+        x("UPDATE pages SET image_path=? WHERE id=?", (path, self.cur_page["id"]))
+        try:
+            pipeline.redo_ocr(self.cur_page["id"])
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "失败", str(e))
+        self.load_page(self.cur_page["id"])
+        self.status.setText("图片已替换并重新识别")
 
     def mark_special(self) -> None:
         if not self.cur_page:
@@ -538,6 +605,116 @@ class MainWindow(QMainWindow):
         self.reload_tree()
         self._update_page_label()
         self.status.setText("本页已标为特殊")
+
+    # ---------------- 图表 ----------------
+    def toggle_area_mode(self, on: bool) -> None:
+        self.image.area_mode = on
+        self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.status.setText("在图上拖一个框即可截取图表" if on else "框选已关闭")
+
+    def on_area(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        if not self.cur_page:
+            return
+        from ..config import FIG_DIR
+        out = FIG_DIR / f"{self.cur_page['id']}_{db.uid()}.png"
+        path = pipeline.crop_region(str(pipeline.page_image_path(self.cur_page["id"])),
+                                    (x0, y0, x1, y1), str(out))
+        if path:
+            db.add_figure(self.cur_page["id"], path, (x0, y0, x1, y1))
+            self.refresh_figures()
+            self.status.setText("图表已保存")
+
+    def refresh_figures(self) -> None:
+        self.fig_list.clear()
+        if not self.cur_page:
+            return
+        for p in db.pages_of(self.cur_page["book_id"]):
+            for f in db.figures_of(p["id"]):
+                path = Path(f["path"])
+                if not path.exists():
+                    continue
+                it = QListWidgetItem(QIcon(str(path)), "")
+                it.setToolTip(f"第 {p['page_no']} 页的图表")
+                it.setData(Qt.UserRole, p["id"])
+                self.fig_list.addItem(it)
+
+    def on_fig_click(self, item: QListWidgetItem) -> None:
+        pid = item.data(Qt.UserRole)
+        if pid:
+            self.jump_to(pid)
+
+    # ---------------- 导出 ----------------
+    def export_markdown(self) -> None:
+        if not self.cur_page:
+            return
+        book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
+        path, _ = QFileDialog.getSaveFileName(self, "导出 Markdown", f"{book['title']}.md", "Markdown (*.md)")
+        if not path:
+            return
+        parts = [f"# {book['title']}\n"]
+        for p in db.pages_of(book["id"]):
+            page = db.load_page(p["id"])
+            if not page:
+                continue
+            title = page["date"] or f"第 {page['page_no']} 页"
+            text, _, _ = build_text(page["chars"])
+            parts.append(f"## {title}\n\n{text}\n")
+        Path(path).write_text("\n".join(parts), encoding="utf-8")
+        self.status.setText(f"已导出 {path}")
+
+    # ---------------- 待办 / 对照 ----------------
+    def refresh_pending(self) -> None:
+        self.todo_list.clear()
+        if not self.cur_page:
+            return
+        for p in db.pages_of(self.cur_page["book_id"]):
+            chars = json.loads(p["chars_json"] or "[]")
+            cnt = {"unknown": 0, "deleted": 0, "wrong_kept": 0, "fixed": 0}
+            for c in chars:
+                st = c.get("st")
+                if st in cnt:
+                    cnt[st] += 1
+            if not sum(cnt.values()):
+                continue
+            date = p["date"] or ""
+            it = QListWidgetItem(
+                f"{date} 第{p['page_no']}页 · 未确认{cnt['unknown']} 删除{cnt['deleted']} "
+                f"错字{cnt['wrong_kept']} 改过{cnt['fixed']}"
+            )
+            it.setData(Qt.UserRole, p["id"])
+            self.todo_list.addItem(it)
+
+    def on_todo_click(self, item: QListWidgetItem) -> None:
+        pid = item.data(Qt.UserRole)
+        if pid:
+            self.jump_to(pid)
+
+    def show_diff(self) -> None:
+        if not self.cur_page:
+            return
+        lines = []
+        for r in db.edits_of(self.cur_page["id"]):
+            k = r["kind"]
+            if k == "fix":
+                txt = f"第 {r['char_idx'] + 1} 字：{r['before']} → {r['after']}"
+            elif k == "insert":
+                txt = f"插入：{r['after']}"
+            elif k == "delete":
+                txt = f"删除：{r['before']}"
+            elif k.startswith("mark_"):
+                txt = f"标注 {k[5:]}：{r['before']} → {r['after']}"
+            else:
+                txt = f"{k}：{r['before']} → {r['after']}"
+            lines.append(txt)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"第 {self.cur_page['page_no']} 页 · 修改对照")
+        dlg.resize(560, 620)
+        lay = QVBoxLayout(dlg)
+        te = QPlainTextEdit("\n".join(lines) if lines else "（本页还没有修改记录）")
+        te.setReadOnly(True)
+        te.setFont(QFont("Microsoft YaHei", 11))
+        lay.addWidget(te)
+        dlg.exec()
 
     def _update_page_label(self) -> None:
         if not self.cur_page:
