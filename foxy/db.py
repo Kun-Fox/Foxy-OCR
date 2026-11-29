@@ -178,6 +178,28 @@ def delete_page(pid: str) -> None:
     x("DELETE FROM pages WHERE id=?", (pid,))
 
 
+def delete_book(book_id: str) -> None:
+    """删掉一本日记：页、改动记录、图表都清掉，字库里的字图保留（只是失去页码指向）。"""
+    for row in pages_of(book_id):
+        x("DELETE FROM edits WHERE page_id=?", (row["id"],))
+        x("DELETE FROM figures WHERE page_id=?", (row["id"],))
+    x("DELETE FROM pages WHERE book_id=?", (book_id,))
+    x("DELETE FROM books WHERE id=?", (book_id,))
+
+
+def update_book(book_id: str, title: str | None = None, year: int | None = None,
+                term: str | None = None, note: str | None = None) -> None:
+    sets, args = [], []
+    for col, val in (("title", title), ("year", year), ("term", term), ("note", note)):
+        if val is not None:
+            sets.append(f"{col}=?")
+            args.append(val)
+    if not sets:
+        return
+    args.append(book_id)
+    x(f"UPDATE books SET {','.join(sets)} WHERE id=?", args)
+
+
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
               status: str | None = None, note: str | None = None, engine: str | None = None,
               date: str | None = None) -> None:

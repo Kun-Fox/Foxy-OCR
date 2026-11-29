@@ -514,6 +514,13 @@ class MainWindow(QMainWindow):
         if not it:
             return
         kind, ident = it.data(0, Qt.UserRole) or (None, None)
+        if kind == "book":
+            menu = QMenu(self)
+            menu.addAction("改书名…", lambda: self.edit_book(ident))
+            menu.addSeparator()
+            menu.addAction("删除这一本…", lambda: self.delete_book(ident))
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            return
         if kind != "page":
             return
         menu = QMenu(self)
@@ -550,6 +557,28 @@ class MainWindow(QMainWindow):
         self.reload_tree()
         if self.cur_page and self.cur_page["id"] == pid:
             self.cur_page = db.load_page(pid)
+
+    def edit_book(self, bid: str) -> None:
+        row = db.one("SELECT title FROM books WHERE id=?", (bid,))
+        if not row:
+            return
+        text, ok = QInputDialog.getText(self, "改书名", "书名：", text=row["title"])
+        if ok and text.strip():
+            db.update_book(bid, title=text.strip())
+            self.reload_tree()
+
+    def delete_book(self, bid: str) -> None:
+        n = len(db.pages_of(bid))
+        if QMessageBox.question(self, "删除整本",
+                                f"删掉这本日记的 {n} 页文本与框？照片原件不会被删。") != QMessageBox.Yes:
+            return
+        if self.cur_page and self.cur_page["book_id"] == bid:
+            self.cur_page = None
+            self.chars = []
+            self.image.clear()
+            self.text.set_page_text("")
+        db.delete_book(bid)
+        self.reload_tree()
 
     def delete_page(self, pid: str) -> None:
         page = db.load_page(pid)
