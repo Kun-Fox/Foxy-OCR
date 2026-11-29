@@ -77,6 +77,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Foxy-OCR — 日记校对")
+        self.setAcceptDrops(True)
         # 高分屏上 1280 逻辑像素会超出屏幕，按可用区域收一下
         from PySide6.QtWidgets import QApplication
         avail = QApplication.primaryScreen().availableGeometry()
@@ -182,6 +183,29 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         super().closeEvent(ev)
+
+    # ---------------- 拖放导入 ----------------
+
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev):
+        paths = []
+        for u in ev.mimeData().urls():
+            p = u.toLocalFile()
+            if not p:
+                continue
+            if Path(p).is_dir():
+                paths.extend(str(x) for x in sorted(Path(p).iterdir())
+                             if x.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp", ".webp"})
+            else:
+                paths.append(p)
+        book_id = self.current_book_id()
+        if book_id and paths:
+            self._run_import(book_id, paths)
+        elif paths:
+            self.status.setText("先「新建日记本」，再把照片拖进来")
 
     # ---------------- UI ----------------
     def _build_ui(self) -> None:
