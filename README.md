@@ -100,6 +100,13 @@ python tools\batch_import.py "D:\小说\日记\18" --book "第18本" --year 2023
 
 每页 6～8 秒，200 页大约 25 分钟。
 
+## 自检
+
+`powershell
+python tools\\doctor.py      # 环境/密钥/依赖
+python tools\\acceptance.py  # 环境 + 测试 + 导入 + 导出，一条龙
+`
+
 ## 安装
 
 需要 Python 3.12（3.10+ 应该也行）。
