@@ -333,6 +333,13 @@ class MainWindow(QMainWindow):
         m_lib = mb.addMenu("字库")
         for a in (act_lib, act_sim, self.act_autolib):
             m_lib.addAction(a)
+        self.act_lib_confirm = QAction("确认本页时整页入库", self)
+        self.act_lib_confirm.setCheckable(True)
+        self.act_lib_confirm.setChecked(db.get_setting("lib_on_confirm", "0") == "1")
+        self.act_lib_confirm.toggled.connect(
+            lambda on: db.set_setting("lib_on_confirm", "1" if on else "0")
+        )
+        m_lib.addAction(self.act_lib_confirm)
         act_fill = QAction("字库补全本页", self)
         act_fill.triggered.connect(self.auto_fill_from_lib)
         m_lib.addAction(act_fill)
@@ -804,6 +811,8 @@ class MainWindow(QMainWindow):
         if not self.cur_page:
             return
         self.save_now()
+        if db.get_setting("lib_on_confirm", "0") == "1":
+            self._store_page_chars()
         db.save_page(self.cur_page["id"], status="done")
         self.cur_page = db.load_page(self.cur_page["id"])
         self.reload_tree()
@@ -811,6 +820,35 @@ class MainWindow(QMainWindow):
         self.status.setText(f"本页已确认（{done}/{total}）")
         if db.get_setting("auto_next", "1") == "1":
             self.goto_next_unconfirmed()
+
+    def _store_page_chars(self) -> None:
+        """确认本页时，把这一页所有“已确认”的字切图入库（同一页同一个字只存一次）。"""
+        if not self.cur_page:
+            return
+        img = str(pipeline.page_image_path(self.cur_page["id"]))
+        CROP_DIR.mkdir(parents=True, exist_ok=True)
+        seen = set()
+        n = 0
+        for i, c in enumerate(self.chars):
+            ch = (c.get("t") or "").strip()
+            if not ch or c.get("st", "ok") != "ok":
+                continue
+            if ch in seen:
+                continue
+            seen.add(ch)
+            out = CROP_DIR / f"{self.cur_page['id']}_{i}_{ord(ch[0]):x}.png"
+            try:
+                if not pipeline.crop_char(img, c, str(out)):
+                    continue
+                ph = pipeline.dhash(str(out))
+                if not ph:
+                    continue
+                db.add_char_image(ch, str(out), self.cur_page["id"], i, source="confirm", phash=ph)
+                n += 1
+            except Exception:  # noqa: BLE001
+                continue
+        if n:
+            self.status.setText(f"已把本页 {n} 个字入库")
 
     def book_progress(self) -> tuple[int, int]:
         if not self.cur_page:
