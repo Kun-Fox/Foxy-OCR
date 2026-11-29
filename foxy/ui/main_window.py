@@ -1165,11 +1165,21 @@ class MainWindow(QMainWindow):
         return None
 
     def _run_import(self, book_id: str, paths: list[str]) -> None:
-        dlg = QProgressDialog("准备中…", "取消", 0, len(paths), self)
+        todo, skipped = [], 0
+        for p in paths:
+            if db.src_exists(book_id, str(Path(p).resolve())):
+                skipped += 1
+            else:
+                todo.append(p)
+        if not todo:
+            QMessageBox.information(self, "都导过了", f"这 {skipped} 张照片都已经在这本书里了，没有新页可导。")
+            return
+        dlg = QProgressDialog("准备中…", "取消", 0, len(todo), self)
         dlg.setWindowModality(Qt.WindowModal)
-        worker = ImportWorker(book_id, paths, self)
+        worker = ImportWorker(book_id, todo, self)
         worker.progress.connect(lambda s: dlg.setLabelText(s))
-        worker.done.connect(lambda n: (dlg.close(), self.reload_tree(), self.status.setText(f"导入 {n} 页")))
+        worker.done.connect(lambda n: (dlg.close(), self.reload_tree(),
+                                       self.status.setText(f"导入 {n} 页" + (f"，跳过 {skipped} 张重复" if skipped else ""))))
         worker.failed.connect(lambda e: (dlg.close(), QMessageBox.critical(self, "导入失败", e)))
         dlg.canceled.connect(worker.terminate)
         worker.start()

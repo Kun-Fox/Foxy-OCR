@@ -30,7 +30,7 @@ def page_image_path(page_id: str) -> Path:
 def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
     """导入一张照片，返回 page_id。"""
     src_path = Path(src)
-    pid = db.add_page(book_id, page_no, str(src_path))
+    pid = db.add_page(book_id, page_no, str(src_path), src=str(src_path.resolve()))
     out = page_image_path(pid)
     try:
         if progress:
