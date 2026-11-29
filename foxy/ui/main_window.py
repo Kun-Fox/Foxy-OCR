@@ -5,6 +5,9 @@ import bisect
 import difflib
 import json
 import re
+
+import cv2
+import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
@@ -408,6 +411,12 @@ class MainWindow(QMainWindow):
         dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         lib = QWidget()
         lv = QVBoxLayout(lib)
+        # 当前字的大图预览：校对时不用放大整页，抬头就能比对
+        self.preview = QLabel("选中一个字后，这里显示它的原图")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumHeight(150)
+        self.preview.setStyleSheet("background:#1b1f28;border:1px solid #333;color:#666;")
+        lv.addWidget(self.preview)
         row = QHBoxLayout()
         self.lib_search = QLineEdit()
         self.lib_search.setPlaceholderText("输入一个字，回车检索…")
@@ -816,8 +825,39 @@ class MainWindow(QMainWindow):
         if select is not None and 0 <= select < len(self.chars):
             self.image.select(select)
             self.text.highlight(self.cur_positions[select], 1)
+        if select is not None:
+            self.update_preview(select)
         self.dirty = True
         self._pend_timer.start(350)
+
+    def update_preview(self, idx: int) -> None:
+        """字库面板顶部显示当前字的高清裁图。"""
+        if not self.cur_page or not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        img_path = pipeline.page_image_path(self.cur_page["id"])
+        try:
+            im = cv2.imdecode(np.fromfile(str(img_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if im is None:
+                return
+            x0, y0 = max(0, c["x0"] - 3), max(0, c["y0"] - 3)
+            x1, y1 = min(im.shape[1], c["x1"] + 3), min(im.shape[0], c["y1"] + 3)
+            if x1 <= x0 or y1 <= y0:
+                return
+            crop = im[y0:y1, x0:x1]
+            h, w = crop.shape[:2]
+            scale = min(180 / max(1, w), 180 / max(1, h), 3.0)
+            crop = cv2.resize(crop, (max(1, int(w * scale)), max(1, int(h * scale))),
+                              interpolation=cv2.INTER_CUBIC)
+            ok, buf = cv2.imencode(".png", crop)
+            if not ok:
+                return
+            pm = QPixmap()
+            pm.loadFromData(buf.tobytes(), "PNG")
+            self.preview.setPixmap(pm)
+            self.preview.setText("")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _crop_to_lib(self, idx: int, ch: str, subdir: str = "") -> Path | None:
         if not self.cur_page or not (0 <= idx < len(self.chars)):

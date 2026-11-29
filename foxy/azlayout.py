@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 API = "/vision/v3.2/read/analyze?language=zh-Hans"
 MAX_BYTES = 3_800_000
@@ -32,7 +33,7 @@ def line_boxes(image_path: str, keys_path: Path) -> list[tuple[int, int, int, in
     az = _cfg(keys_path)
     if not az:
         return None
-    img = cv2.imread(str(image_path))
+    img = cv2.imdecode(np.fromfile(str(image_path), dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None
     h, w = img.shape[:2]
