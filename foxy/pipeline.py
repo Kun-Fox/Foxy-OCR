@@ -7,8 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import db, layout, ocr
-from .config import CACHE_DIR
+from . import azlayout, config, db, layout, ocr
+from .config import CACHE_DIR  # noqa: F401  （保持对外接口不变）
 
 DATE_RE = re.compile(r"(20\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})")
 
@@ -35,6 +35,20 @@ def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
     return process_page(pid, src, progress)
 
 
+def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> dict:
+    """渲染页面 → 尽量拿 Azure 的行框 → 切行切字。"""
+    gray, ok = layout.render_page(str(src_path), str(out))
+    boxes = None
+    if config.azure_cfg() and db.get_setting("azure_boxes", "1") == "1":
+        if progress:
+            progress("取行框…")
+        boxes = azlayout.line_boxes(str(out), config.DEFAULT_KEYS)
+        # 行数对不上就不用，免得整体错位
+        if boxes and len(boxes) != len(lines):
+            boxes = None
+    return layout.split_page(gray, str(out), ok, lines, boxes)
+
+
 def process_page(pid: str, src: str, progress=None) -> str:
     """对已经建好的页做 OCR + 版面切分；失败时回滚这一页。"""
     src_path = Path(src)
@@ -43,7 +57,7 @@ def process_page(pid: str, src: str, progress=None) -> str:
         if progress:
             progress(f"{src_path.name}: 识别中…")
         lines = ocr.transcribe(str(src_path))
-        page = layout.prepare(str(src_path), str(out), lines)
+        page = _page_layout(src_path, out, lines, progress)
         save_layout(pid, page, engine="qwen3.5-ocr", date=parse_date(lines))
     except Exception:
         # 失败就回滚，避免书目里出现一张空页
@@ -73,7 +87,7 @@ def redo_ocr(pid: str, progress=None) -> None:
         progress("重新识别中…")
     lines = ocr.transcribe(page["image_path"])
     out = page_image_path(pid)
-    p = layout.prepare(page["image_path"], str(out), lines)
+    p = _page_layout(Path(page["image_path"]), out, lines, progress)
     save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
 
 

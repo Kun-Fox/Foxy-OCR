@@ -26,13 +26,13 @@ _fake_lines = [
 ]
 
 
-def fake_prepare(src, out, lines):
+def fake_layout(src, out, lines, progress=None):
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(b"x")
-    return {"image": out, "width": 300, "height": 400, "detected": True, "lines": _fake_lines}
+    return {"image": str(out), "width": 300, "height": 400, "detected": True, "lines": _fake_lines}
 
 
-layout.prepare = fake_prepare
+pipeline._page_layout = fake_layout
 
 book = db.add_book("测试本", "2023")
 src = str(ROOT / "data" / "18001.png")
