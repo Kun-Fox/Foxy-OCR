@@ -223,3 +223,8 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --add-data "foxy;foxy" main.py
 ## 使用说明
 
 详细流程（拍照 → 导入 → 校对 → 导出）见 [docs/使用说明.md](docs/使用说明.md)。
+
+## 变更记录
+
+开发过程中的取舍和踩过的坑记在 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
+
