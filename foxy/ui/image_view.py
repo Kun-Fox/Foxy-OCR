@@ -143,11 +143,11 @@ class ImageView(QGraphicsView):
             self._area_item = self.scene_.addRect(QRectF(self._area_start, self._area_start), pen)
             return
         if ev.button() == Qt.LeftButton:
-            item = self.itemAt(ev.position().toPoint())
-            if isinstance(item, QGraphicsRectItem):
-                idx = int(item.data(0))
+            pos = self.mapToScene(ev.position().toPoint())
+            idx = self._hit_char(pos)
+            if idx >= 0:
+                item = self.rects[idx]
                 if self.edit_mode:
-                    pos = self.mapToScene(ev.position().toPoint())
                     if idx == self.current:
                         edge = self._edge_at(item, pos)
                         if edge is not None:
@@ -162,6 +162,30 @@ class ImageView(QGraphicsView):
                 self.charClicked.emit(idx)
                 return
         super().mousePressEvent(ev)
+
+    def _hit_char(self, pos) -> int:
+        """字框常比字高（行带高度），单纯 itemAt 会点到相邻行；按“中心最近”挑。"""
+        best, bestd = -1, 1e18
+        for i, item in enumerate(self.rects):
+            r = item.rect()
+            # 横向必须在框内，纵向按中心距离比
+            if not (r.left() - 6 <= pos.x() <= r.right() + 6):
+                continue
+            d = abs(pos.y() - (r.top() + r.bottom()) / 2)
+            if pos.y() < r.top() - 40 or pos.y() > r.bottom() + 40:
+                continue
+            if d < bestd:
+                best, bestd = i, d
+        if best >= 0:
+            return best
+        # 兜底：找中心最近的框
+        for i, item in enumerate(self.rects):
+            r = item.rect()
+            cx, cy = (r.left() + r.right()) / 2, (r.top() + r.bottom()) / 2
+            d = ((pos.x() - cx) ** 2 + (pos.y() - cy) ** 2) ** 0.5
+            if d < bestd:
+                best, bestd = i, d
+        return best if bestd < 400 else -1
 
     def mouseMoveEvent(self, ev):
         if self._area_start is not None and self._area_item is not None:

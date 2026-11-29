@@ -244,9 +244,9 @@ class MainWindow(QMainWindow):
         act_undo = QAction("撤销", self)
         act_undo.setShortcut(QKeySequence.Undo)
         act_undo.triggered.connect(self.undo)
-        act_redo = QAction("重做", self)
-        act_redo.setShortcut(QKeySequence.Redo)
-        act_redo.triggered.connect(self.redo)
+        act_again = QAction("重做", self)
+        act_again.setShortcut(QKeySequence.Redo)
+        act_again.triggered.connect(self.redo)
         act_area = QAction("框选图表", self)
         act_area.setCheckable(True)
         act_area.toggled.connect(self.toggle_area_mode)
@@ -303,7 +303,7 @@ class MainWindow(QMainWindow):
         m_page.addAction(act_prev_issue)
         m_page.addSeparator()
         m_page.addAction(act_undo)
-        m_page.addAction(act_redo)
+        m_page.addAction(act_again)
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
@@ -1333,7 +1333,22 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            export.write_markdown(book, path, merge=self.act_merge.isChecked())
+            dlg = QProgressDialog("正在导出…", "取消", 0, 100, self)
+            dlg.setWindowModality(Qt.WindowModal)
+            dlg.setMinimumDuration(400)
+
+            def tick(done: int, total: int) -> None:
+                if total:
+                    dlg.setMaximum(total)
+                    dlg.setValue(done)
+                    QApplication.processEvents()
+                if dlg.wasCanceled():
+                    raise RuntimeError("已取消")
+
+            try:
+                export.write_markdown(book, path, merge=self.act_merge.isChecked(), progress=tick)
+            finally:
+                dlg.close()
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
@@ -1353,7 +1368,22 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            export.write_docx(book, path, merge=self.act_merge.isChecked())
+            dlg = QProgressDialog("正在导出…", "取消", 0, 100, self)
+            dlg.setWindowModality(Qt.WindowModal)
+            dlg.setMinimumDuration(400)
+
+            def tick(done: int, total: int) -> None:
+                if total:
+                    dlg.setMaximum(total)
+                    dlg.setValue(done)
+                    QApplication.processEvents()
+                if dlg.wasCanceled():
+                    raise RuntimeError("已取消")
+
+            try:
+                export.write_docx(book, path, merge=self.act_merge.isChecked(), progress=tick)
+            finally:
+                dlg.close()
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return

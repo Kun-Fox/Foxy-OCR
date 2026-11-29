@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from . import db, layout, ocr
 from .config import CACHE_DIR
@@ -85,11 +86,31 @@ def crop_char(image_path: str, ch: dict, out_path: str, pad: int = 4) -> str:
     y1 = min(h, int(ch["y1"]) + pad)
     if x1 <= x0 or y1 <= y0:
         return ""
-    ok, buf = cv2.imencode(".png", img[y0:y1, x0:x1], [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    crop = img[y0:y1, x0:x1]
+    # 行带比字高不少，入库前把没笔迹的白边裁掉，字库里才对得整齐
+    crop = _trim_ink(crop)
+    ok, buf = cv2.imencode(".png", crop, [cv2.IMWRITE_PNG_COMPRESSION, 6])
     if not ok:
         return ""
     Path(out_path).write_bytes(buf.tobytes())
     return out_path
+
+
+def _trim_ink(crop):
+    """按笔画把四周的白边裁掉；裁完太小就原样返回。"""
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    ink = (g < 120).astype("uint8")
+    if ink.sum() < 20:
+        return crop
+    rows = np.nonzero(ink.sum(axis=1))[0]
+    cols = np.nonzero(ink.sum(axis=0))[0]
+    if len(rows) < 3 or len(cols) < 3:
+        return crop
+    y0, y1 = max(0, rows[0] - 2), min(crop.shape[0], rows[-1] + 3)
+    x0, x1 = max(0, cols[0] - 2), min(crop.shape[1], cols[-1] + 3)
+    if y1 - y0 < 6 or x1 - x0 < 6:
+        return crop
+    return crop[y0:y1, x0:x1]
 
 
 def crop_region(image_path: str, box: tuple[int, int, int, int], out_path: str) -> str:
