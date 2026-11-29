@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
+        QTimer.singleShot(0, self._maybe_welcome)
         # 待办统计要扫整本的 chars_json，用防抖避免每次改字都全量算
         self._pend_timer = QTimer(self)
         self._pend_timer.setSingleShot(True)
@@ -850,6 +851,22 @@ class MainWindow(QMainWindow):
         if n:
             self.status.setText(f"已把本页 {n} 个字入库")
 
+    def _maybe_welcome(self) -> None:
+        if db.get_setting("welcomed", "0") == "1":
+            return
+        db.set_setting("welcomed", "1")
+        QMessageBox.information(
+            self,
+            "怎么开始",
+            "三步开始：\n\n"
+            "1. 「新建日记本」，填本名和时间（例如 第18本 / 高三上）\n"
+            "2. 「导入照片…」选这一本的照片，程序会自己按文件名排序、识别、切行切字\n"
+            "3. 逐页校对：点字出框，右边直接改字；改过的字会进字库\n\n"
+            "校对时常用：Ctrl+Enter 确认并翻页，F3 跳到下一个待确认的字，"
+            "Ctrl+Z 撤销。\n\n"
+            "更细的说明在 docs/使用说明.md，快捷键按 F1。",
+        )
+
     def book_progress(self) -> tuple[int, int]:
         if not self.cur_page:
             return (0, 0)
@@ -1166,7 +1183,7 @@ class MainWindow(QMainWindow):
             p = Path(r["crop_path"])
             if not p.exists():
                 continue
-            it = QListWidgetItem(QIcon(str(p)), "")
+            it = QListWidgetItem(QIcon(str(p)), r["ch"])
             it.setToolTip(f"{r['ch']} · 距离 {d} · 日期差 {dd if dd < 9999 else '未知'} 天")
             it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
             self.lib_list.addItem(it)
@@ -1808,7 +1825,7 @@ class MainWindow(QMainWindow):
             p = Path(r["crop_path"])
             if not p.exists():
                 continue
-            it = QListWidgetItem(QIcon(str(p)), "")
+            it = QListWidgetItem(QIcon(str(p)), ch)
             it.setToolTip(f"{ch} · {Path(r['crop_path']).name}")
             it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
             self.lib_list.addItem(it)
