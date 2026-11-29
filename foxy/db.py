@@ -104,6 +104,8 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE pages ADD COLUMN date TEXT DEFAULT ''")
             if "star" not in cols:
                 _conn.execute("ALTER TABLE pages ADD COLUMN star INTEGER DEFAULT 0")
+            if "src" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN src TEXT DEFAULT ''")
             _conn.commit()
         return _conn
 
@@ -155,12 +157,20 @@ def next_page_no(book_id: str) -> int:
     return int(r["m"] or 0) + 1
 
 
-def add_page(book_id: str, page_no: int, image_path: str, width: int = 0, height: int = 0) -> str:
+def add_page(book_id: str, page_no: int, image_path: str, width: int = 0, height: int = 0,
+             src: str = "") -> str:
     pid = uid()
     t = now()
-    x("INSERT INTO pages(id,book_id,page_no,image_path,width,height,status,created_at,updated_at) "
-      "VALUES(?,?,?,?,?,?, 'pending', ?,?)", (pid, book_id, page_no, image_path, width, height, t, t))
+    x("INSERT INTO pages(id,book_id,page_no,image_path,width,height,status,src,created_at,updated_at) "
+      "VALUES(?,?,?,?,?,?, 'pending', ?, ?,?)", (pid, book_id, page_no, image_path, width, height, src, t, t))
     return pid
+
+
+def src_exists(book_id: str, src: str) -> bool:
+    """这本书里这个源文件是不是已经导过了（重复导入时跳过）。"""
+    if not src:
+        return False
+    return one("SELECT 1 FROM pages WHERE book_id=? AND src=? LIMIT 1", (book_id, src)) is not None
 
 
 def delete_page(pid: str) -> None:
