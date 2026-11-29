@@ -234,6 +234,11 @@ class MainWindow(QMainWindow):
         m_page = mb.addMenu("页面")
         for a in (act_confirm, act_redo, act_note, act_edit, act_addbox):
             m_page.addAction(a)
+        act_auto_next = QAction("确认后自动翻到下一张未确认", self)
+        act_auto_next.setCheckable(True)
+        act_auto_next.setChecked(db.get_setting("auto_next", "1") == "1")
+        act_auto_next.toggled.connect(lambda on: db.set_setting("auto_next", "1" if on else "0"))
+        m_page.addAction(act_auto_next)
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
@@ -628,7 +633,34 @@ class MainWindow(QMainWindow):
         db.save_page(self.cur_page["id"], status="done")
         self.cur_page = db.load_page(self.cur_page["id"])
         self.reload_tree()
-        self.status.setText("本页已确认")
+        done, total = self.book_progress()
+        self.status.setText(f"本页已确认（{done}/{total}）")
+        if db.get_setting("auto_next", "1") == "1":
+            self.goto_next_unconfirmed()
+
+    def book_progress(self) -> tuple[int, int]:
+        if not self.cur_page:
+            return (0, 0)
+        rows = db.pages_of(self.cur_page["book_id"])
+        return (sum(1 for r in rows if r["status"] == "done"), len(rows))
+
+    def goto_next_unconfirmed(self) -> None:
+        """确认完一页就跳到下一张还没确认的，省得手动找。"""
+        if not self.cur_page:
+            return
+        rows = db.pages_of(self.cur_page["book_id"])
+        ids = [r["id"] for r in rows]
+        try:
+            at = ids.index(self.cur_page["id"])
+        except ValueError:
+            return
+        order = ids[at + 1:] + ids[:at]
+        for pid in order:
+            page = db.load_page(pid)
+            if page and page["status"] != "done":
+                self.load_page(pid)
+                return
+        self.status.setText("这一本都确认完了")
 
     def toggle_edit_mode(self, on: bool) -> None:
         self.edit_mode = on
