@@ -22,16 +22,16 @@ _LINES = [{"x0": 5, "x1": 100, "y0": 10, "y1": 40, "chars": [
 ]}]
 
 
-def fake_prepare(src, out, lines):
+def fake_layout(src, out, lines, progress=None):
     time.sleep(0.15)
     if "bad" in Path(src).name:
         raise RuntimeError("模拟识别失败")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(b"x")
-    return {"image": out, "width": 200, "height": 100, "detected": True, "lines": _LINES}
+    return {"image": str(out), "width": 200, "height": 100, "detected": True, "lines": _LINES}
 
 
-layout.prepare = fake_prepare
+pipeline._page_layout = fake_layout
 
 srcs = []
 for i in range(6):

@@ -446,7 +446,11 @@ def band_extent(ink: np.ndarray, y0: int, y1: int, pad: int = 2) -> tuple[int, i
 
 
 def split_chars(ink: np.ndarray, y0: int, y1: int, n: int, x0: int, x1: int) -> list[tuple[int, int]]:
-    """在 [x0,x1] 内等宽切 n 份，切点吸附到附近墨迹投影的谷底。"""
+    """在 [x0,x1] 内把一行切成 n 个字。
+
+    先看列投影里的「空白缝」：手写时字与字之间总有窄缝，缝数正好 n-1 时就用它，
+    比等宽切准得多；缝数对不上（连笔、标点、OCR 多/少字）再退回等宽 + 谷底吸附。
+    """
     if n <= 0:
         return []
     if x1 - x0 < n:
@@ -454,6 +458,33 @@ def split_chars(ink: np.ndarray, y0: int, y1: int, n: int, x0: int, x1: int) -> 
         return [(x0 + i * step, x0 + (i + 1) * step) for i in range(n)]
     seg = ink[y0:y1, x0:x1]
     col = seg.sum(axis=0).astype(np.float64)
+
+    if n == 1:
+        return [(x0, x1)]
+
+    # 空白缝：低于峰值 6% 的连续列，只认窄缝（>=2px 且不超过 0.45 个字宽）
+    peak = float(col.max()) or 1.0
+    if peak > 3:
+        thr = max(1.0, peak * 0.06)
+        w = x1 - x0
+        cell_est = w / n
+        gaps = []
+        i = 0
+        while i < len(col):
+            if col[i] > thr:
+                i += 1
+                continue
+            j = i
+            while j < len(col) and col[j] <= thr:
+                j += 1
+            width = j - i
+            if 2 <= width <= max(3, int(0.45 * cell_est)) and 0.02 * w < i < 0.98 * w:
+                gaps.append((i + j) // 2)
+            i = j
+        if len(gaps) == n - 1:
+            cuts = [x0] + [x0 + g for g in gaps] + [x1]
+            return [(cuts[k], cuts[k + 1]) for k in range(n)]
+
     cell = (x1 - x0) / n
     cuts = [x0]
     for i in range(1, n):
@@ -547,8 +578,8 @@ def char_band(ink: np.ndarray, y0: int, y1: int, x0: int, x1: int, pad: int = 4)
     return a, b
 
 
-def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
-    """裁页→扶正→存盘→切行切字。返回页面结构，坐标均相对于 out_path 这张图。"""
+def render_page(path: str, out_path: str) -> tuple[np.ndarray, bool]:
+    """裁页→扶正→裁纸边→写盘，返回（灰度图, 是否检测到纸面）。"""
     color = imread_color(path)
     warped, ok = detect_page(color)
     gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
@@ -565,20 +596,43 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
         warped = warped[y0:y1, x0:x1]
         gray = gray[y0:y1, x0:x1]
     cv2.imwrite(out_path, warped, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return gray, ok
+
+
+def prepare(path: str, out_path: str, text_lines: list[str],
+            ref_boxes: list[tuple[int, int, int, int]] | None = None) -> dict:
+    """裁页→扶正→存盘→切行切字。返回页面结构，坐标均相对于 out_path 这张图。
+
+    ref_boxes 是外部给的行框（目前来自 Azure Read），有它就直接用，
+    比「按 OCR 行数均分」准得多——均分出来的带常比真行高一倍、还偏上半行。
+    """
+    gray, ok = render_page(path, out_path)
+    return split_page(gray, out_path, ok, text_lines, ref_boxes)
+
+
+def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
+               ref_boxes: list[tuple[int, int, int, int]] | None = None) -> dict:
     H, W = gray.shape[:2]
     ink = _ink(gray)
     ink = strip_rules(gray, ink)
-    bands = uniform_bands(ink, len(text_lines)) if text_lines else []
-    if not bands:
-        bands = find_bands(ink)
-    if not bands:
-        return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": []}
-    ink = mask_margin_line(ink, bands)
-    ink = drop_rules(ink)
-    heights = [y1 - y0 for y0, y1 in bands]
-    extents = [band_extent(ink, y0, y1) for y0, y1 in bands]
-    widths = [max(1, x1 - x0) for x0, x1 in extents]
-    groups = align_lines(text_lines, heights, widths)
+
+    if ref_boxes and len(ref_boxes) == len(text_lines):
+        bands = [(int(b[1]), int(b[3])) for b in ref_boxes]
+        extents = [(int(b[0]), int(b[2])) for b in ref_boxes]
+        groups = [[i] for i in range(len(text_lines))]
+    else:
+        bands = uniform_bands(ink, len(text_lines)) if text_lines else []
+        if not bands:
+            bands = find_bands(ink)
+        if not bands:
+            return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": []}
+        ink = mask_margin_line(ink, bands)
+        ink = drop_rules(ink)
+        extents = [band_extent(ink, y0, y1) for y0, y1 in bands]
+        widths = [max(1, x1 - x0) for x0, x1 in extents]
+        heights = [y1 - y0 for y0, y1 in bands]
+        groups = align_lines(text_lines, heights, widths)
+
     lines = []
     for j, (y0, y1) in enumerate(bands):
         x0, x1 = extents[j]
@@ -592,9 +646,9 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
                        "y0": int(y0), "y1": int(y1)}
                       for i in range(n)],
         })
-    # 整段的垂直/水平偏差用重心中位数补偿；不要再做逐字吸附，
-    # 倾斜与弯曲的页面上吸附会把框推到相邻行。
-    center_boxes(ink, lines)
+    # 外部行框已经准了，不要再做整体平移，免得又把它挪歪。
+    if not (ref_boxes and len(ref_boxes) == len(text_lines)):
+        center_boxes(ink, lines)
     # tight_boxes 暂时不开：行距小时会把框吸到隔壁行的笔画上，反而不如整行整齐地偏一点，
     # 那样用「整页框微调」挪一次就能对齐。函数留着，将来做行级切分时再用。
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}

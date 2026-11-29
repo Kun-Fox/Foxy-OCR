@@ -29,6 +29,7 @@ for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR, FIG_DIR):
 
 def _load_keys() -> dict:
     """依次尝试环境变量、workspace 的 ocr_keys.json、data/ocr_keys.json。"""
+    global KEYS_PATH
     candidates = [
         Path(os.environ.get("FOXY_KEYS", "")) if os.environ.get("FOXY_KEYS") else None,
         ROOT / "ocr_keys.json",
@@ -38,13 +39,26 @@ def _load_keys() -> dict:
     for c in candidates:
         if c and c.is_file():
             try:
-                return json.loads(c.read_text(encoding="utf-8"))
+                data = json.loads(c.read_text(encoding="utf-8"))
             except Exception:
                 continue
+            KEYS_PATH = c
+            return data
     return {}
 
 
+KEYS_PATH: Path | None = None
 KEYS = _load_keys()
+
+DEFAULT_KEYS = Path(KEYS_PATH) if KEYS_PATH else (ROOT.parent / "ocr_keys.json")
+
+
+def azure_cfg() -> dict | None:
+    """Azure 只用来取行框；没配就返回 None。"""
+    az = KEYS.get("azure") or {}
+    if not az.get("endpoint") or not az.get("key"):
+        return None
+    return az
 
 
 def qwen_cfg() -> dict:
