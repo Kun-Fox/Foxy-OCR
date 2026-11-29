@@ -235,3 +235,4 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --icon assets\foxy.ico `
 
 开发过程中的取舍和踩过的坑记在 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
+交接单（做到哪、别指望什么、明天怎么接）：[docs/交付说明.md](docs/交付说明.md)
