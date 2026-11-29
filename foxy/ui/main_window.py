@@ -67,6 +67,10 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
+        # 待办统计要扫整本的 chars_json，用防抖避免每次改字都全量算
+        self._pend_timer = QTimer(self)
+        self._pend_timer.setSingleShot(True)
+        self._pend_timer.timeout.connect(self.refresh_pending)
         self.reload_tree()
 
     def closeEvent(self, ev):
@@ -502,6 +506,7 @@ class MainWindow(QMainWindow):
             self.image.select(select)
             self.text.highlight(self.cur_positions[select], 1)
         self.dirty = True
+        self._pend_timer.start(350)
 
     def _crop_to_lib(self, idx: int, ch: str, subdir: str = "") -> Path | None:
         if not self.cur_page or not (0 <= idx < len(self.chars)):

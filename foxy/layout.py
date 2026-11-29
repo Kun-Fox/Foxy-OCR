@@ -41,9 +41,9 @@ def deskew(gray: np.ndarray) -> tuple[np.ndarray, float]:
     h, w = gray.shape
     s = 1000.0 / max(h, w)
     small = cv2.resize(gray, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
-    edges = cv2.Canny(small, 60, 160)
-    lines = cv2.HoughLinesP(edges, 1, np.pi / 1800, threshold=80,
-                            minLineLength=int(small.shape[1] * 0.35), maxLineGap=60)
+    edges = cv2.Canny(small, 50, 150)
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 720, threshold=70,
+                            minLineLength=int(small.shape[1] * 0.25), maxLineGap=25)
     if lines is None:
         return gray, 0.0
     angs = []
@@ -52,13 +52,33 @@ def deskew(gray: np.ndarray) -> tuple[np.ndarray, float]:
         if x2 == x1:
             continue
         a = np.degrees(np.arctan2(y2 - y1, x2 - x1))
-        if abs(a) < 6:
+        if abs(a) < 12:
             angs.append(a)
-    if len(angs) < 5:
+    if len(angs) < 6:
         return gray, 0.0
     angle = float(np.median(angs))
     if abs(angle) < 0.15:
         return gray, 0.0
+
+    def _residual(a: float) -> float:
+        M = cv2.getRotationMatrix2D((small.shape[1] / 2, small.shape[0] / 2), a, 1.0)
+        rot = cv2.warpAffine(small, M, (small.shape[1], small.shape[0]),
+                             flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        ls = cv2.HoughLinesP(cv2.Canny(rot, 50, 150), 1, np.pi / 720, threshold=70,
+                             minLineLength=int(small.shape[1] * 0.25), maxLineGap=25)
+        if ls is None:
+            return 99.0
+        v = []
+        for l in np.asarray(ls).reshape(-1, 4):
+            x1, y1, x2, y2 = map(int, l)
+            if x2 != x1:
+                a2 = np.degrees(np.arctan2(y2 - y1, x2 - x1))
+                if abs(a2) < 12:
+                    v.append(a2)
+        return abs(float(np.median(v))) if v else 99.0
+
+    if _residual(angle) > _residual(-angle):
+        angle = -angle
     M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     out = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     return out, angle
@@ -101,6 +121,30 @@ def detect_page(color: np.ndarray) -> tuple[np.ndarray, bool]:
     return warped, True
 
 
+def trim_border(gray: np.ndarray, thr_ratio: float = 0.72) -> tuple[int, int, int, int]:
+    """裁掉纸边阴影/装订线的黑边：列中位亮度低于纸面亮度一定比例的列算边界。
+
+    返回 (x0, y0, x1, y1)，是保留区域的右开区间；判不出来时返回整幅。
+    """
+    h, w = gray.shape
+    if h < 40 or w < 40:
+        return 0, 0, w, h
+    paper = float(np.median(gray[h // 4:h * 3 // 4, w // 4:w * 3 // 4]))
+    base = max(paper, 60.0)
+    thr = base * thr_ratio
+    colmed = np.median(gray, axis=0)
+    rowmed = np.median(gray, axis=1)
+    xs = np.where(colmed > thr)[0]
+    ys = np.where(rowmed > thr)[0]
+    if len(xs) < w * 0.3 or len(ys) < h * 0.3:
+        return 0, 0, w, h
+    x0, x1 = int(xs[0]), int(xs[-1]) + 1
+    y0, y1 = int(ys[0]), int(ys[-1]) + 1
+    if x1 - x0 < w * 0.4 or y1 - y0 < h * 0.4:
+        return 0, 0, w, h
+    return x0, y0, x1, y1
+
+
 def _ink(gray: np.ndarray, thresh: int = 120, margin: float = 0.03) -> np.ndarray:
     ink = (gray < thresh).astype(np.uint8)
     m = int(ink.shape[1] * margin)
@@ -109,6 +153,14 @@ def _ink(gray: np.ndarray, thresh: int = 120, margin: float = 0.03) -> np.ndarra
     top = int(ink.shape[0] * 0.02)
     ink[:top, :] = 0
     ink[ink.shape[0] - top:, :] = 0
+    # 笔记本左边的红色竖线（还有装订线）会被当成字，整列笔迹贯穿全高的列直接抹掉
+    tall = np.where(ink.sum(axis=0) > 0.45 * ink.shape[0])[0]
+    if len(tall):
+        ink[:, tall] = 0
+    # 印刷横线：整行几乎全是墨，手写不可能这么满
+    wide = np.where(ink.sum(axis=1) > 0.5 * ink.shape[1])[0]
+    if len(wide):
+        ink[wide, :] = 0
     return ink
 
 
@@ -164,6 +216,52 @@ def bands_from_rules(rules: list[int], H: int) -> list[tuple[int, int]]:
         top, bot = max(0, a + 3), min(H, b - 2)
         if bot - top >= 40:
             out.append((top, bot))
+    return out
+
+
+def drop_rules(ink: np.ndarray) -> np.ndarray:
+    """去掉笔记本的印刷线：细长、笔直的横线/竖线会被当成字或把框撑到纸边。"""
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    if n <= 1:
+        return ink
+    out = ink.copy()
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if (w <= 9 and h >= 25) or (h <= 4 and w >= 40):
+            out[lab == i] = 0
+    return out
+
+
+def mask_margin_line(ink: np.ndarray, bands: list[tuple[int, int]]) -> np.ndarray:
+    """笔记本左侧那条印刷竖线（常有点歪）会被当成每行第一个字。
+
+    做法：每行找最左笔迹，若这些点能拟合成一条近乎竖直的直线，就把那一条抹掉。
+    """
+    if len(bands) < 8:
+        return ink
+    H, W = ink.shape
+    pts = []
+    for y0, y1 in bands:
+        seg = ink[y0:y1]
+        col = seg.sum(axis=0)
+        xs = np.where(col > max(2, int((y1 - y0) * 0.15)))[0]
+        if len(xs):
+            pts.append(((y0 + y1) / 2, int(xs[0])))
+    if len(pts) < 8:
+        return ink
+    ys = np.array([p[0] for p in pts], float)
+    xs = np.array([p[1] for p in pts], float)
+    A = np.vstack([ys, np.ones_like(ys)]).T
+    coef, *_ = np.linalg.lstsq(A, xs, rcond=None)
+    pred = A @ coef
+    if float(np.std(xs - pred)) > 18:      # 散得太开，不是一条直线，别动
+        return ink
+    if abs(float(coef[0])) > 0.08:          # 太斜了，可能是别的东西
+        return ink
+    out = ink.copy()
+    for y in range(H):
+        x = int(round(coef[0] * y + coef[1]))
+        out[y, max(0, x - 7):min(W, x + 8)] = 0
     return out
 
 
@@ -278,7 +376,12 @@ def find_bands(ink: np.ndarray, gap: int = 6, min_h: int = 12, min_ink: int = 50
 
 def band_extent(ink: np.ndarray, y0: int, y1: int, pad: int = 2) -> tuple[int, int]:
     seg = ink[y0:y1]
-    xs = np.where(seg.sum(axis=0) > 0)[0]
+    col = seg.sum(axis=0)
+    # 只认真正有笔画的列：单像素噪点（页边阴影、扫描灰边）会让范围一路伸到纸边
+    thr = max(3, int((y1 - y0) * 0.08))
+    xs = np.where(col > thr)[0]
+    if len(xs) == 0:
+        xs = np.where(col > 0)[0]
     if len(xs) == 0:
         return 0, 0
     return max(0, int(xs[0]) - pad), min(ink.shape[1], int(xs[-1]) + 1 + pad)
@@ -356,6 +459,36 @@ def align_lines(text_lines: list[str], heights: list[int], widths: list[int]) ->
     return groups
 
 
+def char_band(ink: np.ndarray, y0: int, y1: int, x0: int, x1: int, pad: int = 4) -> tuple[int, int]:
+    """在一个字的 x 范围里找真实笔迹的上下界，别让框整条行带那么高。"""
+    seg = ink[y0:y1, x0:x1]
+    if seg.size == 0:
+        return y0, y1
+    row = seg.sum(axis=1).astype(np.int32)
+    m = int(row.max())
+    if m < 3:
+        return y0, y1
+    thr = max(3, int(0.45 * m))
+    hot = row >= thr
+    # 允许 4 行以内的小断口（连笔、飞白）
+    runs: list[list[int]] = []
+    for i, v in enumerate(hot):
+        if v:
+            if runs and i - runs[-1][-1] <= 5:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+    if not runs:
+        return y0, y1
+    peak = int(np.argmax(row))
+    run = min(runs, key=lambda r: 0 if r[0] <= peak <= r[-1] else min(abs(r[0] - peak), abs(r[-1] - peak)))
+    a = max(y0, y0 + run[0] - pad)
+    b = min(y1, y0 + run[-1] + 1 + pad)
+    if b - a < 12:
+        return y0, y1
+    return a, b
+
+
 def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
     """裁页→扶正→存盘→切行切字。返回页面结构，坐标均相对于 out_path 这张图。"""
     color = imread_color(path)
@@ -368,6 +501,11 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
         warped = cv2.warpAffine(warped, M, (w, h), flags=cv2.INTER_CUBIC,
                                 borderMode=cv2.BORDER_REPLICATE)
         gray = gray2
+    # 照片里纸边常有阴影、装订线，不裁掉会让「第一个字」的框跑到纸边上
+    x0, y0, x1, y1 = trim_border(gray)
+    if (x0, y0, x1, y1) != (0, 0, gray.shape[1], gray.shape[0]):
+        warped = warped[y0:y1, x0:x1]
+        gray = gray[y0:y1, x0:x1]
     cv2.imwrite(out_path, warped, [cv2.IMWRITE_JPEG_QUALITY, 92])
     H, W = gray.shape[:2]
     ink = _ink(gray)
@@ -376,6 +514,8 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
         bands = find_bands(ink)
     if not bands:
         return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": []}
+    ink = mask_margin_line(ink, bands)
+    ink = drop_rules(ink)
     heights = [y1 - y0 for y0, y1 in bands]
     extents = [band_extent(ink, y0, y1) for y0, y1 in bands]
     widths = [max(1, x1 - x0) for x0, x1 in extents]
@@ -388,6 +528,69 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
         cells = split_chars(ink, y0, y1, n, x0, x1) if n else []
         lines.append({
             "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
-            "chars": [{"t": txt[i], "x0": int(cells[i][0]), "x1": int(cells[i][1])} for i in range(n)],
+            "chars": [{"t": txt[i],
+                       "x0": int(cells[i][0]), "x1": int(cells[i][1]),
+                       "y0": int(char_band(ink, y0, y1, cells[i][0], cells[i][1])[0]),
+                       "y1": int(char_band(ink, y0, y1, cells[i][0], cells[i][1])[1])}
+                      for i in range(n)],
         })
+    # 整段的垂直/水平偏差用重心中位数补偿；不要再做逐字吸附，
+    # 倾斜与弯曲的页面上吸附会把框推到相邻行。
+    center_boxes(ink, lines)
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}
+
+
+def snap_boxes(ink: np.ndarray, lines: list[dict]) -> None:
+    """把每个字框吸附到与它重叠最多的那团笔迹上，修正整体的上下/左右偏差。"""
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), 8)
+    if n <= 1:
+        return
+    boxes = []
+    for ln in lines:
+        for c in ln["chars"]:
+            x0, y0, x1, y1 = c["x0"], c["y0"], c["x1"], c["y1"]
+            best = None
+            for i in range(1, n):
+                bx, by, bw, bh, area = stats[i]
+                if area < 25:
+                    continue
+                ix = min(x1, bx + bw) - max(x0, bx)
+                iy = min(y1, by + bh) - max(y0, by)
+                if ix <= 0 or iy <= 0:
+                    continue
+                inter = ix * iy
+                if inter < 0.25 * min(area, (x1 - x0) * (y1 - y0)):
+                    continue
+                if best is None or inter > best[0]:
+                    best = (inter, int(bx), int(by), int(bx + bw), int(by + bh))
+            if best:
+                _, bx0, by0, bx1, by1 = best
+                if (bx1 - bx0) < 3 * max(1, x1 - x0) and (by1 - by0) < 2 * max(1, y1 - y0):
+                    boxes.append((c, bx0, by0, bx1, by1))
+    for c, bx0, by0, bx1, by1 in boxes:
+        c["x0"] = max(0, bx0 - 3); c["y0"] = max(0, by0 - 3)
+        c["x1"] = min(ink.shape[1], bx1 + 3); c["y1"] = min(ink.shape[0], by1 + 3)
+
+
+def center_boxes(ink: np.ndarray, lines: list[dict], pad: int = 26) -> None:
+    """行带与字形常有整段的垂直偏差：用每字附近墨迹的重心求出中位偏移，整体挪一次。"""
+    dys, dxs = [], []
+    for ln in lines:
+        for c in ln["chars"]:
+            y0 = max(0, c["y0"] - pad); y1 = min(ink.shape[0], c["y1"] + pad)
+            x0 = max(0, c["x0"] - pad); x1 = min(ink.shape[1], c["x1"] + pad)
+            seg = ink[y0:y1, x0:x1]
+            if seg.sum() < 20:
+                continue
+            ys, xs = np.nonzero(seg)
+            dys.append((y0 + float(ys.mean())) - (c["y0"] + c["y1"]) / 2)
+            dxs.append((x0 + float(xs.mean())) - (c["x0"] + c["x1"]) / 2)
+    if len(dys) < 8:
+        return
+    dy = int(round(float(np.median(dys))))
+    dx = int(round(float(np.median(dxs))))
+    if abs(dy) > 60 or abs(dx) > 60:
+        return
+    for ln in lines:
+        for c in ln["chars"]:
+            c["x0"] += dx; c["x1"] += dx; c["y0"] += dy; c["y1"] += dy
