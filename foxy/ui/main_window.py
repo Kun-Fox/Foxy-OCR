@@ -104,6 +104,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
         QTimer.singleShot(0, self._maybe_welcome)
+        QTimer.singleShot(0, self._keys_hint)
         # 待办统计要扫整本的 chars_json，用防抖避免每次改字都全量算
         self._pend_timer = QTimer(self)
         self._pend_timer.setSingleShot(True)
@@ -866,6 +867,13 @@ class MainWindow(QMainWindow):
             "Ctrl+Z 撤销。\n\n"
             "更细的说明在 docs/使用说明.md，快捷键按 F1。",
         )
+
+    def _keys_hint(self) -> None:
+        """启动时提醒：没有密钥的话，导入会全部失败，不如先说清楚。"""
+        from .. import config as _cfg
+
+        if not _cfg.qwen_cfg().get("key"):
+            self.status.setText("没找到 ocr_keys.json：新导入的照片会识别失败，先把密钥放好")
 
     def book_progress(self) -> tuple[int, int]:
         if not self.cur_page:
