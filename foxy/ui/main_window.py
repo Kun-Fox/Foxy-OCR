@@ -13,10 +13,10 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QComboBox, QMenu, QApplication,
-    QDialog, QPlainTextEdit,
+    QDialog, QPlainTextEdit, QTabWidget,
 )
 
-from .. import db, pipeline, similar
+from .. import db, issues, pipeline, similar
 from ..textbuild import build_text, position_to_char
 from ..config import CROP_DIR
 from .image_view import ImageView
@@ -221,6 +221,9 @@ class MainWindow(QMainWindow):
         m_view = mb.addMenu("视图")
         for a in (act_boxes, act_prev, act_next, act_back, act_diff):
             m_view.addAction(a)
+        act_issues = QAction("问题清单…", self)
+        act_issues.triggered.connect(self.show_issues)
+        m_view.addAction(act_issues)
 
         m_help = mb.addMenu("帮助")
         m_help.addAction(act_help)
@@ -715,6 +718,29 @@ class MainWindow(QMainWindow):
         lst.itemDoubleClicked.connect(lambda it: (self.jump_to(*it.data(Qt.UserRole)), dlg.accept()))
         lay.addWidget(QLabel("双击跳到这个字所在的页；数字越小越像。"))
         lay.addWidget(lst)
+        dlg.exec()
+
+    def show_issues(self) -> None:
+        """把待确认/已删除/错字保留/已改字单独列出来，双击跳到那个字。"""
+        book_id = self.current_book_id()
+        if not book_id:
+            return
+        groups = issues.collect_issues(book_id)
+        titles = [("unknown", "待确认"), ("deleted", "已删除"), ("wrong_kept", "错字保留"), ("fixed", "已改字")]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("问题清单")
+        dlg.resize(720, 480)
+        lay = QVBoxLayout(dlg)
+        tabs = QTabWidget()
+        for key, name in titles:
+            lst = QListWidget()
+            for pid, idx, text in groups[key]:
+                it = QListWidgetItem(text)
+                it.setData(Qt.UserRole, (pid, idx))
+                lst.addItem(it)
+            lst.itemDoubleClicked.connect(lambda it: (self.jump_to(*it.data(Qt.UserRole)), dlg.accept()))
+            tabs.addTab(lst, f"{name} {len(groups[key])}")
+        lay.addWidget(tabs)
         dlg.exec()
 
     def nudge_boxes(self, dx: int, dy: int) -> None:
