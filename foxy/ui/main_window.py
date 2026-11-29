@@ -391,6 +391,9 @@ class MainWindow(QMainWindow):
 
         m_help = mb.addMenu("帮助")
         m_help.addAction(act_help)
+        act_about = QAction("关于", self)
+        act_about.triggered.connect(self.show_about)
+        m_help.addAction(act_about)
 
         for a in (act_book, act_import, act_redo, act_confirm, act_save):
             tb.addAction(a)
@@ -1991,6 +1994,23 @@ class MainWindow(QMainWindow):
         lst.itemDoubleClicked.connect(lambda it: (self.jump_to(it.data(Qt.UserRole)), dlg.accept()))
         lay.addWidget(lst)
         dlg.exec()
+
+    def show_about(self) -> None:
+        import sys
+
+        from PySide6 import __version__ as qt_ver
+
+        from .. import config
+
+        qwen = config.qwen_cfg()
+        lines = [
+            "Foxy-OCR 0.9 — 日记手写校对工具",
+            f"数据目录：{config.DATA_DIR}",
+            f"识别模型：{qwen.get('model') or '（没配）'}",
+            f"Azure 行框：{'开' if db.get_setting('azure_boxes', '1') == '1' else '关'}",
+            f"Python {sys.version.split()[0]} / Qt {qt_ver}",
+        ]
+        QMessageBox.information(self, "关于", "\n".join(lines))
 
     def show_help(self) -> None:
         QMessageBox.information(
