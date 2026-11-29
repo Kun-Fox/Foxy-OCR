@@ -46,6 +46,13 @@ class ImageView(QGraphicsView):
         self._area_item: QGraphicsRectItem | None = None
 
     # ---------------- data ----------------
+    def clear(self) -> None:
+        """清空画面（删页之后用）。"""
+        self.scene_.clear()
+        self.rects = []
+        self.current = -1
+        self.pix_item = None
+
     def set_page(self, image_path: str, chars: list[dict]) -> None:
         self.scene_.clear()
         self.rects = []
