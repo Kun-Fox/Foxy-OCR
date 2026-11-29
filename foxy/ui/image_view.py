@@ -21,6 +21,7 @@ class ImageView(QGraphicsView):
     boxChanged = Signal(int, int, int, int)   # idx, x0, y0, x1, y1
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
+    boxCreated = Signal(int, int, int, int)   # 手动画的新字框
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -40,6 +41,7 @@ class ImageView(QGraphicsView):
         self._orig_rect: QRectF | None = None
         self.show_boxes = False
         self.area_mode = False
+        self.add_mode = False
         self._area_start: QPointF | None = None
         self._area_item: QGraphicsRectItem | None = None
 
@@ -61,6 +63,7 @@ class ImageView(QGraphicsView):
         for i, c in enumerate(chars):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
+            r.setData(1, c.get("st", "ok"))
             r.setPen(self._pen_for(c.get("st", "ok"), False))
             r.setBrush(QBrush(Qt.NoBrush))
             r.setVisible(self.show_boxes)
@@ -125,7 +128,7 @@ class ImageView(QGraphicsView):
 
     # ---------------- interaction ----------------
     def mousePressEvent(self, ev):
-        if ev.button() == Qt.LeftButton and self.area_mode:
+        if ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode):
             self._area_start = self.mapToScene(ev.position().toPoint())
             pen = QPen(QColor(255, 190, 40, 240), 2)
             pen.setCosmetic(True)
@@ -202,7 +205,8 @@ class ImageView(QGraphicsView):
             self._area_item = None
             self._area_start = None
             if r.width() > 8 and r.height() > 8:
-                self.areaSelected.emit(int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
+                sig = self.boxCreated if self.add_mode else self.areaSelected
+                sig.emit(int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
             return
         if self._resize:
             idx, _ = self._resize

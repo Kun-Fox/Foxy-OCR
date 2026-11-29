@@ -217,7 +217,12 @@ def search_chars(ch: str, limit: int = 200) -> list[sqlite3.Row]:
 
 
 def chars_with_phash(limit: int = 5000) -> list[sqlite3.Row]:
-    return q("SELECT * FROM char_lib WHERE phash<>'' ORDER BY created_at DESC LIMIT ?", (limit,))
+    return q(
+        "SELECT c.*, p.date AS page_date, p.book_id AS book_id, p.page_no AS page_no "
+        "FROM char_lib c LEFT JOIN pages p ON p.id = c.page_id "
+        "WHERE c.phash<>'' ORDER BY c.created_at DESC LIMIT ?",
+        (limit,),
+    )
 
 
 def delete_char_image(cid: str) -> None:

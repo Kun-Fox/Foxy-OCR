@@ -144,6 +144,11 @@ class MainWindow(QMainWindow):
         act_area = QAction("框选图表", self)
         act_area.setCheckable(True)
         act_area.toggled.connect(self.toggle_area_mode)
+        act_addbox = QAction("画字框", self)
+        act_addbox.setCheckable(True)
+        act_addbox.setToolTip("在图上拖框，补一个 OCR 漏掉的字")
+        act_addbox.setShortcut("Ctrl+Shift+N")
+        act_addbox.toggled.connect(self.toggle_add_mode)
         act_export = QAction("导出 Markdown", self)
         act_export.triggered.connect(self.export_markdown)
         act_docx = QAction("导出 Word", self)
@@ -168,7 +173,7 @@ class MainWindow(QMainWindow):
         m_file.addAction(act_quit)
 
         m_page = mb.addMenu("页面")
-        for a in (act_confirm, act_redo, act_note, act_edit):
+        for a in (act_confirm, act_redo, act_note, act_edit, act_addbox):
             m_page.addAction(a)
 
         m_lib = mb.addMenu("字库")
@@ -208,6 +213,7 @@ class MainWindow(QMainWindow):
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
         self.image.areaSelected.connect(self.on_area)
+        self.image.boxCreated.connect(self.on_box_created)
         self.image.hovered.connect(self.on_image_hover)
 
         split = QSplitter(Qt.Horizontal)
@@ -613,14 +619,27 @@ class MainWindow(QMainWindow):
         def dist(a: str, b: str) -> int:
             return bin(int(a, 16) ^ int(b, 16)).count("1")
 
-        scored = sorted(((dist(ph, r["phash"]), r) for r in rows if r["phash"]), key=lambda x: x[0])[:36]
+        def days(r) -> int:
+            """和当前页日期差几天；日期缺失或解析失败时当很远。"""
+            a, b = r["page_date"], self.cur_page["date"]
+            if not a or not b:
+                return 9999
+            try:
+                from datetime import date
+                return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+            except Exception:  # noqa: BLE001
+                return 9999
+
+        # 先按笔迹距离，距离相同时按日期远近（离当前页越近越靠前）
+        scored = sorted(((dist(ph, r["phash"]), days(r), r) for r in rows if r["phash"]),
+                        key=lambda x: (x[0], x[1]))[:36]
         self.lib_list.clear()
-        for d, r in scored:
+        for d, dd, r in scored:
             p = Path(r["crop_path"])
             if not p.exists():
                 continue
             it = QListWidgetItem(QIcon(str(p)), "")
-            it.setToolTip(f"{r['ch']} · 距离 {d}")
+            it.setToolTip(f"{r['ch']} · 距离 {d} · 日期差 {dd if dd < 9999 else '未知'} 天")
             it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
             self.lib_list.addItem(it)
         self.status.setText(f"与当前字最像的 {len(self.lib_list)} 张（左边最近）")
@@ -711,6 +730,8 @@ class MainWindow(QMainWindow):
             m.addAction("与右边一个字对调", lambda: self.swap_chars(idx, idx + 1))
             m.addAction("与左边一个字对调", lambda: self.swap_chars(idx, idx - 1))
             m.addAction("此框改为图表区（不参与文字）", lambda: self.mark_as_figure(idx))
+            m.addAction("并入前一个字", lambda: self.merge_left(idx))
+            m.addAction("删除此框（不留占位）", lambda: self.drop_box(idx))
             m.addSeparator()
         m.addAction("显示 / 隐藏所有框（Ctrl+B）", lambda: self.image.toggle_boxes())
         m.addAction("重跑本页 OCR", self.redo_ocr)
@@ -766,7 +787,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "替换图片", "换图后会重新识别本页，覆盖现有文本与框，继续？") != QMessageBox.Yes:
             return
         db.save_page(self.cur_page["id"], status="pending")
-        x("UPDATE pages SET image_path=? WHERE id=?", (path, self.cur_page["id"]))
+        db.x("UPDATE pages SET image_path=? WHERE id=?", (path, self.cur_page["id"]))
         try:
             pipeline.redo_ocr(self.cur_page["id"])
         except Exception as e:  # noqa: BLE001
@@ -789,6 +810,61 @@ class MainWindow(QMainWindow):
         self.image.area_mode = on
         self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
         self.status.setText("在图上拖一个框即可截取图表" if on else "框选已关闭")
+
+    def on_box_created(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """手动画了一个新字框：问一句是什么字，按位置插进 chars。"""
+        if not self.cur_page:
+            return
+        text, ok = QInputDialog.getText(self, "补一个字", "这里写的是什么字？（可留空占位）")
+        if not ok:
+            return
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        idx = len(self.chars)
+        line = len({c.get("line", 0) for c in self.chars})
+        for i, c in enumerate(self.chars):
+            if c.get("st") == "figure":
+                continue
+            if c["y0"] - 20 <= cy <= c["y1"] + 20:
+                line = c.get("line", 0)
+                if cx < (c["x0"] + c["x1"]) / 2:
+                    idx = i
+                    break
+        ch = {"t": text.strip(), "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+              "line": line, "st": "fixed", "orig": ""}
+        self.chars.insert(idx, ch)
+        db.add_edit(self.cur_page["id"], idx, "add_box", "", ch["t"])
+        self.dirty = True
+        self.refresh_view(select=idx)
+
+    def merge_left(self, idx: int) -> None:
+        """把这一格并进前一个字（OCR 把一个字拆成两格时用）。"""
+        if not (0 < idx < len(self.chars)):
+            return
+        a, b = self.chars[idx - 1], self.chars[idx]
+        before = a.get("t", "") + b.get("t", "")
+        a["t"] = before
+        a["x1"] = max(a["x1"], b["x1"])
+        a["y1"] = max(a["y1"], b["y1"])
+        self.chars.pop(idx)
+        db.add_edit(self.cur_page["id"], idx - 1, "merge", before, a["t"])
+        self.dirty = True
+        self.refresh_view(select=idx - 1)
+
+    def drop_box(self, idx: int) -> None:
+        """删掉这一格（印刷横线被误认成字时用），不留占位。"""
+        if not (0 <= idx < len(self.chars)):
+            return
+        t = self.chars[idx].get("t", "")
+        self.chars.pop(idx)
+        db.add_edit(self.cur_page["id"], idx, "drop_box", t, "")
+        self.dirty = True
+        self.refresh_view(select=min(idx, len(self.chars) - 1))
+
+    def toggle_add_mode(self, on: bool) -> None:
+        self.image.add_mode = on
+        self.image.area_mode = False
+        self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.status.setText("在图上拖一个框，补一个漏掉的字" if on else "加字框已关闭")
 
     def on_area(self, x0: int, y0: int, x1: int, y1: int) -> None:
         if not self.cur_page:
