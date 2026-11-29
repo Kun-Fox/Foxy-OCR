@@ -7,3 +7,5 @@ ocr_keys.json
 dist/
 build/
 *.spec
+
+*.log
