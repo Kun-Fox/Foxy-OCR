@@ -124,10 +124,10 @@ class MainWindow(QMainWindow):
 
     def backup_data(self) -> None:
         """把整个数据目录打成一个 zip，换机器或重装前先存一份。"""
-        import zipfile
         from datetime import datetime
         from pathlib import Path
 
+        from ..backup import InsideDataDir, make_zip
         from ..config import DATA_DIR
 
         if not DATA_DIR.exists():
@@ -138,23 +138,17 @@ class MainWindow(QMainWindow):
         if not path:
             return
         target = Path(path).resolve()
-        if DATA_DIR.resolve() in target.parents:
+        dlg = QProgressDialog("正在备份…", "取消", 0, 100, self)
+        dlg.setWindowModality(Qt.WindowModal)
+        try:
+            n = make_zip(
+                DATA_DIR, target,
+                progress=lambda i, total: (dlg.setValue(int(i * 100 / max(1, total))), dlg.wasCanceled())[1],
+            )
+        except InsideDataDir:
+            dlg.close()
             QMessageBox.warning(self, "换个位置", "备份文件不能放在数据目录里面，会越压越大。")
             return
-        # 先拍一份文件清单，避免压到一半又被自己写出来的 zip 收进去
-        files = [p for p in DATA_DIR.rglob("*") if p.is_file()]
-        total = sum(p.stat().st_size for p in files)
-        dlg = QProgressDialog("正在备份…", "取消", 0, max(1, total), self)
-        dlg.setWindowModality(Qt.WindowModal)
-        done = 0
-        try:
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-                for p in files:
-                    if dlg.wasCanceled():
-                        raise RuntimeError("已取消")
-                    z.write(p, p.relative_to(DATA_DIR.parent))
-                    done += p.stat().st_size
-                    dlg.setValue(min(done, total))
         except Exception as e:  # noqa: BLE001
             dlg.close()
             target.unlink(missing_ok=True)
@@ -162,7 +156,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "备份失败", str(e))
             return
         dlg.close()
-        self.status.setText(f"已备份到 {target}（{target.stat().st_size / 1048576:.0f} MB）")
+        self.status.setText(f"已备份 {n} 个文件到 {target}（{target.stat().st_size / 1048576:.0f} MB）")
 
     def _restore_last_page(self) -> None:
         """开程序就回到上次看的页，省得每次从头翻。"""
