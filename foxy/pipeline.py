@@ -126,7 +126,11 @@ def redo_ocr(pid: str, progress=None) -> None:
 
 
 def crop_char(image_path: str, ch: dict, out_path: str, pad: int = 4) -> str:
-    img = layout.imread_color(image_path)
+    """裁一个字存成 png；页图不在（缓存被删/拷库没带图）时返回空串，让调用方自己决定怎么办。"""
+    try:
+        img = layout.imread_color(image_path)
+    except (FileNotFoundError, OSError, ValueError):
+        return ""
     h, w = img.shape[:2]
     x0 = max(0, int(ch["x0"]) - pad)
     x1 = min(w, int(ch["x1"]) + pad)
