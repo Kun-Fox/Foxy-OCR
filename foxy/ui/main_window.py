@@ -61,13 +61,23 @@ class ImportWorker(QThread):
 
         try:
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                for p in self.paths:
+                # 一批一批地送：200 页一次性全丢进去的话，「取消」就形同虚设，
+                # 而且会在点取消前就把整本的页行全建出来。
+                batch = max(1, self.workers * 2)
+                for i in range(0, len(self.paths), batch):
                     if self._stop:
                         break
-                    # 页号必须在这里、在插入行之前定下来，否则并发导入会撞号
-                    no = db.next_page_no(self.book_id)
-                    pid = db.add_page(self.book_id, no, str(Path(p)), src=str(Path(p).resolve()))
-                    pool.submit(one, pid, p)
+                    chunk = self.paths[i:i + batch]
+                    futs = []
+                    for p in chunk:
+                        if self._stop:
+                            break
+                        # 页号必须在这里、在插入行之前定下来，否则并发导入会撞号
+                        no = db.next_page_no(self.book_id)
+                        pid = db.add_page(self.book_id, no, str(Path(p)), src=str(Path(p).resolve()))
+                        futs.append(pool.submit(one, pid, p))
+                    for f in futs:
+                        f.result()
             self.done.emit(ok, errors)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
