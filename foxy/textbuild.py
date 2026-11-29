@@ -35,3 +35,50 @@ def position_to_char(positions: list[int], pos: int) -> int | None:
     if i < len(positions) and positions[i] == pos:
         return i
     return None
+
+
+def _median(vals: list[float]) -> float:
+    s = sorted(vals)
+    n = len(s)
+    if not n:
+        return 0.0
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def build_paragraphs(chars: list[dict]) -> list[str]:
+    """把逐行文本按版式合回自然段：行首缩进算新段，上一行没写到行尾也算新段。
+
+    只有一行或没有版式信息时，退化为每行一段。
+    """
+    lines: list[list[dict]] = []
+    cur_no = None
+    for c in chars:
+        if c.get("st") == "figure":
+            continue
+        no = c.get("line", 0)
+        if no != cur_no:
+            lines.append([])
+            cur_no = no
+        lines[-1].append(c)
+    lines = [ln for ln in lines if ln]
+    if len(lines) <= 1:
+        return ["".join(c["t"] for c in ln) for ln in lines]
+
+    widths = [max(1, c.get("x1", 0) - c.get("x0", 0)) for ln in lines for c in ln]
+    cw = _median(widths) or 40.0
+    indents = [ln[0].get("x0", 0) for ln in lines]
+    min_indent = _median(indents)
+    right_edge = max(ln[-1].get("x1", 0) for ln in lines)
+
+    paras: list[list[str]] = [[lines[0][0]["t"] + "".join(c["t"] for c in lines[0][1:])]]
+    for i in range(1, len(lines)):
+        prev, cur = lines[i - 1], lines[i]
+        indent = cur[0].get("x0", 0)
+        prev_end = prev[-1].get("x1", 0)
+        new_para = indent > min_indent + 1.4 * cw or prev_end < right_edge - 1.6 * cw
+        text = "".join(c["t"] for c in cur)
+        if new_para:
+            paras.append([text])
+        else:
+            paras[-1].append(text)
+    return ["".join(p) for p in paras]

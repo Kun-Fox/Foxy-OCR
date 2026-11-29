@@ -213,6 +213,10 @@ class MainWindow(QMainWindow):
         act_sim_img.triggered.connect(self.search_by_image)
         m_lib.addAction(act_sim_img)
         m_lib.addAction(act_find)
+        self.act_merge = QAction("导出时合并成段落", self, checkable=True)
+        self.act_merge.setChecked(db.get_setting("export_merge", "1") == "1")
+        self.act_merge.toggled.connect(lambda on: db.set_setting("export_merge", "1" if on else "0"))
+        m_file.addAction(self.act_merge)
 
         m_view = mb.addMenu("视图")
         for a in (act_boxes, act_prev, act_next, act_back, act_diff):
@@ -992,7 +996,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            export.write_markdown(book, path)
+            export.write_markdown(book, path, merge=self.act_merge.isChecked())
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
@@ -1012,7 +1016,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            export.write_docx(book, path)
+            export.write_docx(book, path, merge=self.act_merge.isChecked())
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
