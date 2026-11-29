@@ -1025,6 +1025,9 @@ class MainWindow(QMainWindow):
             if x1 <= x0 or y1 <= y0:
                 return
             crop = im[y0:y1, x0:x1]
+            # 行带比字高，直接显示会是一长条；按笔迹把白边收掉，和入库的图一致
+            if crop.size:
+                crop = pipeline._trim_ink(crop)
             h, w = crop.shape[:2]
             scale = min(180 / max(1, w), 180 / max(1, h), 3.0)
             crop = cv2.resize(crop, (max(1, int(w * scale)), max(1, int(h * scale))),
