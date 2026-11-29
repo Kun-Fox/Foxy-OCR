@@ -56,8 +56,12 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
                           min(c[1][1] for c in ln["chars"]),
                           max(c[1][2] for c in ln["chars"]),
                           max(c[1][3] for c in ln["chars"])) for ln in lines_az]
-            ref_chars = lines_az if db.get_setting("azure_char_boxes", "0") == "1" else None
-    return layout.split_page(gray, str(out), ok, lines, boxes, ref_chars)
+            # 逐字框只借它的横向边界（比均分准）；整框都信要手动开 azure_char_boxes
+            # 想关掉横向锚点就设 azure_xsplit=0
+            if db.get_setting("azure_xsplit", "1") == "1":
+                ref_chars = lines_az or None
+    ref_full = db.get_setting("azure_char_boxes", "0") == "1"
+    return layout.split_page(gray, str(out), ok, lines, boxes, ref_chars, ref_full)
 
 
 def process_page(pid: str, src: str, progress=None) -> str:

@@ -610,6 +610,37 @@ def prepare(path: str, out_path: str, text_lines: list[str],
     return split_page(gray, out_path, ok, text_lines, ref_boxes)
 
 
+def split_x_from_ref(ref_chars, n: int, x0: int, x1: int):
+    """用 Azure 的逐字框只为「横向边界」定锚：字宽不等时比均分准得多。
+
+    只取每个参考字的中心 x，不关心它认成了什么字——所以行内字数对不上也能用。
+    """
+    if not ref_chars or len(ref_chars) < 3 or n <= 0 or x1 <= x0:
+        return None
+    centers = sorted((c[1][0] + c[1][2]) / 2 for c in ref_chars)
+    if centers[-1] - centers[0] < 0.35 * (x1 - x0):
+        return None
+    m = len(centers)
+
+    def x_at(f: float) -> float:
+        pos = f * (m - 1)
+        i = int(np.floor(pos))
+        if i >= m - 1:
+            return centers[-1]
+        frac = pos - i
+        return centers[i] * (1 - frac) + centers[i + 1] * frac
+
+    cuts = [int(round(x_at(i / n))) for i in range(n + 1)]
+    cuts[0] = x0
+    cuts[-1] = x1
+    for i in range(1, len(cuts)):
+        if cuts[i] - cuts[i - 1] < 4:
+            cuts[i] = cuts[i - 1] + 4
+    if cuts[-1] > x1:
+        return None
+    return [(cuts[i], cuts[i + 1]) for i in range(n)]
+
+
 def align_chars(ref_chars: list[tuple[str, tuple[int, int, int, int]]], txt: str
                 ) -> list[tuple[int, int, int, int]] | None:
     """把 OCR 的一行文字对齐到 Azure 的逐字框上。
@@ -673,7 +704,8 @@ def align_chars(ref_chars: list[tuple[str, tuple[int, int, int, int]]], txt: str
 
 def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
                ref_boxes: list[tuple[int, int, int, int]] | None = None,
-               ref_chars: list[dict] | None = None) -> dict:
+               ref_chars: list[dict] | None = None,
+               ref_full: bool = False) -> dict:
     H, W = gray.shape[:2]
     ink = _ink(gray)
     ink = strip_rules(gray, ink)
@@ -701,8 +733,12 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
         txt = "".join(text_lines[i] for i in groups[j])
         n = len(txt)
         mapped = None
+        pair = None
         if ref_chars and len(ref_chars) == len(text_lines):
-            mapped = align_chars(ref_chars[j]["chars"], txt)
+            if ref_full:
+                mapped = align_chars(ref_chars[j]["chars"], txt)
+            else:
+                pair = split_x_from_ref(ref_chars[j]["chars"], n, x0, x1)
         if mapped and len(mapped) == n:
             lines.append({
                 "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
@@ -712,7 +748,7 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
                           for i in range(n)],
             })
             continue
-        cells = split_chars(ink, y0, y1, n, x0, x1) if n else []
+        cells = pair or (split_chars(ink, y0, y1, n, x0, x1) if n else [])
         lines.append({
             "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
             "chars": [{"t": txt[i],
