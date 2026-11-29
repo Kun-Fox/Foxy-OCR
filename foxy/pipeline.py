@@ -32,11 +32,17 @@ def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
     src_path = Path(src)
     pid = db.add_page(book_id, page_no, str(src_path))
     out = page_image_path(pid)
-    if progress:
-        progress(f"{src_path.name}: 识别中…")
-    lines = ocr.transcribe(str(src_path))
-    page = layout.prepare(str(src_path), str(out), lines)
-    save_layout(pid, page, engine="qwen3.5-ocr", date=parse_date(lines))
+    try:
+        if progress:
+            progress(f"{src_path.name}: 识别中…")
+        lines = ocr.transcribe(str(src_path))
+        page = layout.prepare(str(src_path), str(out), lines)
+        save_layout(pid, page, engine="qwen3.5-ocr", date=parse_date(lines))
+    except Exception:
+        # 失败就回滚，避免书目里出现一张空页
+        db.delete_page(pid)
+        out.unlink(missing_ok=True)
+        raise
     return pid
 
 

@@ -163,6 +163,11 @@ def add_page(book_id: str, page_no: int, image_path: str, width: int = 0, height
     return pid
 
 
+def delete_page(pid: str) -> None:
+    """导入失败时把半成品页删掉，别在书目里留空页。"""
+    x("DELETE FROM pages WHERE id=?", (pid,))
+
+
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
               status: str | None = None, note: str | None = None, engine: str | None = None,
               date: str | None = None) -> None:
