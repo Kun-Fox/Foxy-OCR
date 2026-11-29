@@ -31,6 +31,12 @@ def import_one(book_id: str, src: str, page_no: int, progress=None) -> str:
     """导入一张照片，返回 page_id。"""
     src_path = Path(src)
     pid = db.add_page(book_id, page_no, str(src_path), src=str(src_path.resolve()))
+    return process_page(pid, src, progress)
+
+
+def process_page(pid: str, src: str, progress=None) -> str:
+    """对已经建好的页做 OCR + 版面切分；失败时回滚这一页。"""
+    src_path = Path(src)
     out = page_image_path(pid)
     try:
         if progress:

@@ -25,23 +25,47 @@ from .text_pane import TextPane
 
 class ImportWorker(QThread):
     progress = Signal(str)
-    done = Signal(int)
+    done = Signal(int, list)   # (成功页数, [(文件名, 错误)])
     failed = Signal(str)
 
-    def __init__(self, book_id: str, paths: list[str], parent=None):
+    def __init__(self, book_id: str, paths: list[str], parent=None, workers: int = 2):
         super().__init__(parent)
         self.book_id = book_id
         self.paths = paths
+        self.workers = max(1, min(4, workers))
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
 
     def run(self):
-        n = 0
+        from concurrent.futures import ThreadPoolExecutor
+
+        ok = 0
+        errors: list[tuple[str, str]] = []
+        lock = __import__("threading").Lock()
+
+        def one(pid: str, p: str):
+            nonlocal ok
+            try:
+                pipeline.process_page(pid, p, self.progress.emit)
+                with lock:
+                    ok += 1
+            except Exception as e:  # noqa: BLE001
+                with lock:
+                    errors.append((Path(p).name, str(e)))
+                self.progress.emit(f"{Path(p).name}: 失败，跳过（{e}）")
+
         try:
-            for p in self.paths:
-                no = db.next_page_no(self.book_id)
-                self.progress.emit(f"正在导入 {Path(p).name} …")
-                pipeline.import_one(self.book_id, p, no, self.progress.emit)
-                n += 1
-            self.done.emit(n)
+            with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                for p in self.paths:
+                    if self._stop:
+                        break
+                    # 页号必须在这里、在插入行之前定下来，否则并发导入会撞号
+                    no = db.next_page_no(self.book_id)
+                    pid = db.add_page(self.book_id, no, str(Path(p)), src=str(Path(p).resolve()))
+                    pool.submit(one, pid, p)
+            self.done.emit(ok, errors)
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -1178,12 +1202,24 @@ class MainWindow(QMainWindow):
         dlg.setWindowModality(Qt.WindowModal)
         worker = ImportWorker(book_id, todo, self)
         worker.progress.connect(lambda s: dlg.setLabelText(s))
-        worker.done.connect(lambda n: (dlg.close(), self.reload_tree(),
-                                       self.status.setText(f"导入 {n} 页" + (f"，跳过 {skipped} 张重复" if skipped else ""))))
+        worker.done.connect(lambda n, errs: (dlg.close(), self.reload_tree(),
+                                             self._import_done(n, skipped, errs)))
         worker.failed.connect(lambda e: (dlg.close(), QMessageBox.critical(self, "导入失败", e)))
-        dlg.canceled.connect(worker.terminate)
+        dlg.canceled.connect(worker.stop)
         worker.start()
         dlg.exec()
+
+    def _import_done(self, n: int, skipped: int, errs: list) -> None:
+        msg = f"导入 {n} 页"
+        if skipped:
+            msg += f"，跳过 {skipped} 张重复"
+        if errs:
+            msg += f"，失败 {len(errs)} 张"
+        self.status.setText(msg)
+        if errs:
+            detail = "\n".join(f"{name}: {err}" for name, err in errs[:12])
+            more = "" if len(errs) <= 12 else f"\n…还有 {len(errs) - 12} 张"
+            QMessageBox.warning(self, "有些照片没导进来", f"{detail}{more}\n\n修好之后可以把这几张单独再选一次。")
 
     def redo_book(self) -> None:
         """整本重跑 OCR：换模型或提示词后批量刷新用。"""
