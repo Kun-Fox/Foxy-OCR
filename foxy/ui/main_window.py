@@ -1,0 +1,670 @@
+"""主窗口：左边书目/页，中间左图右文，右边字库。"""
+from __future__ import annotations
+
+import bisect
+import difflib
+import json
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
+from PySide6.QtGui import QAction, QIcon, QPixmap, QKeySequence, QColor
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
+    QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QComboBox, QMenu, QApplication,
+)
+
+from .. import db, pipeline
+from ..config import CROP_DIR
+from .image_view import ImageView
+from .text_pane import TextPane
+
+
+class ImportWorker(QThread):
+    progress = Signal(str)
+    done = Signal(int)
+    failed = Signal(str)
+
+    def __init__(self, book_id: str, paths: list[str], parent=None):
+        super().__init__(parent)
+        self.book_id = book_id
+        self.paths = paths
+
+    def run(self):
+        n = 0
+        try:
+            for p in self.paths:
+                no = db.next_page_no(self.book_id)
+                self.progress.emit(f"正在导入 {Path(p).name} …")
+                pipeline.import_one(self.book_id, p, no, self.progress.emit)
+                n += 1
+            self.done.emit(n)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Foxy-OCR — 日记校对")
+        self.resize(1500, 950)
+        self.chars: list[dict] = []
+        self.lines: list[dict] = []
+        self.cur_page: dict | None = None
+        self.cur_positions: list[int] = []
+        self.dirty = False
+        self.edit_mode = False
+        self.history: list[tuple[str, int]] = []
+        self._build_ui()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.autosave)
+        self.timer.start(5000)
+        self.reload_tree()
+
+    # ---------------- UI ----------------
+    def _build_ui(self) -> None:
+        tb = QToolBar("主")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+        act_book = QAction("新建日记本", self)
+        act_book.triggered.connect(self.new_book)
+        act_import = QAction("导入照片…", self)
+        act_import.triggered.connect(self.import_images)
+        act_redo = QAction("重跑 OCR", self)
+        act_redo.triggered.connect(self.redo_ocr)
+        act_confirm = QAction("确认本页", self)
+        act_confirm.setShortcut("Ctrl+Enter")
+        act_confirm.triggered.connect(self.confirm_page)
+        act_edit = QAction("框编辑模式", self)
+        act_edit.setCheckable(True)
+        act_edit.toggled.connect(self.toggle_edit_mode)
+        act_save = QAction("保存", self)
+        act_save.setShortcut(QKeySequence.Save)
+        act_save.triggered.connect(self.save_now)
+
+        act_unknown = QAction("无法确认", self)
+        act_unknown.setShortcut("Ctrl+U")
+        act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
+        act_del = QAction("标记删除", self)
+        act_del.setShortcut("Del")
+        act_del.triggered.connect(lambda: self.mark_status("deleted"))
+        act_keep = QAction("错字保留", self)
+        act_keep.setShortcut("Ctrl+K")
+        act_keep.triggered.connect(lambda: self.mark_status("wrong_kept"))
+        act_lib = QAction("入库", self)
+        act_lib.setShortcut("Ctrl+L")
+        act_lib.triggered.connect(self.save_current_char)
+        act_sim = QAction("找相似", self)
+        act_sim.setShortcut("Ctrl+Shift+L")
+        act_sim.triggered.connect(self.search_similar)
+        act_boxes = QAction("显示框", self)
+        act_boxes.setCheckable(True)
+        act_boxes.setChecked(True)
+        act_boxes.setShortcut("Ctrl+B")
+        act_boxes.toggled.connect(self.toggle_boxes)
+        act_note = QAction("页面备注", self)
+        act_note.triggered.connect(self.edit_note)
+        act_prev = QAction("上一页", self)
+        act_prev.setShortcut("Alt+Left")
+        act_prev.triggered.connect(lambda: self.step_page(-1))
+        act_next = QAction("下一页", self)
+        act_next.setShortcut("Alt+Right")
+        act_next.triggered.connect(lambda: self.step_page(1))
+        act_back = QAction("返回", self)
+        act_back.setShortcut("Alt+Up")
+        act_back.triggered.connect(self.go_back)
+
+        for a in (act_book, act_import, act_redo, act_confirm, act_edit, act_save):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (act_unknown, act_del, act_keep, act_lib, act_sim, act_boxes):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (act_prev, act_next, act_back, act_note):
+            tb.addAction(a)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["日记本 / 页"])
+        self.tree.setMinimumWidth(230)
+        self.tree.currentItemChanged.connect(self.on_tree_select)
+
+        self.image = ImageView()
+        self.text = TextPane()
+        self.image.charClicked.connect(self.on_image_char)
+        self.text.cursorMoved.connect(self.on_text_cursor)
+        self.text.textEdited.connect(self.on_text_edited)
+        self.image.boxChanged.connect(self.on_box_changed)
+        self.image.contextRequested.connect(self.on_image_context)
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(self.image)
+        split.addWidget(self.text)
+        split.setSizes([700, 700])
+
+        center = QWidget()
+        lay = QVBoxLayout(center)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.addWidget(split)
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(4, 4, 4, 4)
+        ll.addWidget(self.tree)
+
+        main = QSplitter(Qt.Horizontal)
+        main.addWidget(left)
+        main.addWidget(center)
+        main.setSizes([240, 1200])
+        self.setCentralWidget(main)
+
+        dock = QDockWidget("字库", self)
+        dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        lib = QWidget()
+        lv = QVBoxLayout(lib)
+        row = QHBoxLayout()
+        self.lib_search = QLineEdit()
+        self.lib_search.setPlaceholderText("输入一个字，回车检索…")
+        self.lib_search.returnPressed.connect(self.search_lib)
+        row.addWidget(self.lib_search)
+        btn = QPushButton("检索")
+        btn.clicked.connect(self.search_lib)
+        row.addWidget(btn)
+        lv.addLayout(row)
+        self.lib_list = QListWidget()
+        self.lib_list.setViewMode(QListWidget.IconMode)
+        self.lib_list.setIconSize(QSize(64, 64))
+        self.lib_list.setResizeMode(QListWidget.Adjust)
+        self.lib_list.setSpacing(4)
+        self.lib_list.itemDoubleClicked.connect(self.on_lib_click)
+        lv.addWidget(self.lib_list)
+        dock.setWidget(lib)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+
+        self.status = QLabel("就绪")
+        self.statusBar().addWidget(self.status)
+        self.page_label = QLabel("")
+        self.statusBar().addPermanentWidget(self.page_label)
+
+    # ---------------- tree ----------------
+    def reload_tree(self) -> None:
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for b in db.books():
+            it = QTreeWidgetItem([f"{b['title']}（{db.one('SELECT COUNT(*) c FROM pages WHERE book_id=?', (b['id'],))['c']} 页）"])
+            it.setData(0, Qt.UserRole, ("book", b["id"]))
+            self.tree.addTopLevelItem(it)
+            for p in db.pages_of(b["id"]):
+                mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
+                ch = QTreeWidgetItem([f"{mark}第 {p['page_no']} 页"])
+                ch.setData(0, Qt.UserRole, ("page", p["id"]))
+                it.addChild(ch)
+        self.tree.blockSignals(False)
+
+    def on_tree_select(self, cur, prev) -> None:
+        if not cur:
+            return
+        kind, ident = cur.data(0, Qt.UserRole)
+        if kind == "page":
+            self.save_now()
+            self.load_page(ident)
+
+    # ---------------- page ----------------
+    def load_page(self, pid: str) -> None:
+        page = db.load_page(pid)
+        if not page:
+            return
+        self.cur_page = page
+        self.chars = page["chars"]
+        self.lines = page["lines"]
+        img = pipeline.page_image_path(pid)
+        path = str(img) if img.exists() else page["image_path"]
+        self.image.set_page(path, self.chars)
+        text, positions, self.line_starts = build_text(self.chars)
+        self.cur_positions = positions
+        self.text.set_page_text(text)
+        self.dirty = False
+        self._update_page_label()
+
+    def on_image_char(self, idx: int) -> None:
+        if 0 <= idx < len(self.cur_positions):
+            self.text.highlight(self.cur_positions[idx], 1)
+            self.text.setFocus()
+
+    def on_text_cursor(self, pos: int) -> None:
+        idx = self.char_at_pos(pos)
+        if idx >= 0:
+            self.image.select(idx)
+
+    def char_at_pos(self, pos: int) -> int:
+        if not self.cur_positions:
+            return -1
+        i = bisect.bisect_right(self.cur_positions, pos) - 1
+        if i < 0:
+            return 0
+        return min(i, len(self.cur_positions) - 1)
+
+    def on_text_edited(self) -> None:
+        self.dirty = True
+        self.status.setText("有未保存的修改…")
+
+    def on_box_changed(self, idx: int, x0: int, y0: int, x1: int, y1: int) -> None:
+        if 0 <= idx < len(self.chars):
+            c = self.chars[idx]
+            c.update({"x0": x0, "y0": y0, "x1": x1, "y1": y1})
+            self.dirty = True
+
+    # ---------------- text/char sync ----------------
+    def apply_text_edit(self) -> None:
+        """把右侧改过的文本同步回 chars（保持字↔框）。"""
+        new_text = self.text.toPlainText()
+        old_text, positions, _ = build_text(self.chars)
+        if new_text == old_text:
+            return
+        sm = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+        new_chars: list[dict] = []
+        line = 0
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i1, i2):
+                    if new_text[k] == "\n":
+                        line += 1
+                        continue
+                    ci = position_to_char(positions, k)
+                    if ci is not None:
+                        c = dict(self.chars[ci])
+                        c["line"] = line
+                        new_chars.append(c)
+            elif tag == "replace":
+                for off in range(max(i2 - i1, j2 - j1)):
+                    old_k, new_k = i1 + off, j1 + off
+                    if new_k < j2 and new_text[new_k] == "\n":
+                        line += 1
+                        continue
+                    if old_k >= i2 or new_k >= j2:
+                        continue
+                    ci = position_to_char(positions, old_k)
+                    if ci is None:
+                        continue
+                    c = dict(self.chars[ci])
+                    nt = new_text[new_k]
+                    if nt != c["t"]:
+                        c["st"] = "fixed"
+                        c["orig"] = c.get("orig") or c["t"]
+                        db.add_edit(self.cur_page["id"], ci, "fix", c["t"], nt)
+                    c["t"] = nt
+                    c["line"] = line
+                    new_chars.append(c)
+            elif tag == "insert":
+                for k in range(j1, j2):
+                    ch = new_text[k]
+                    if ch == "\n":
+                        line += 1
+                        continue
+                    prev = new_chars[-1] if new_chars else None
+                    box = dict(prev) if prev else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
+                    w = max(6, box["x1"] - box["x0"])
+                    nc = {"t": ch, "x0": box["x0"] + w, "x1": box["x0"] + 2 * w,
+                          "y0": box["y0"], "y1": box["y1"], "line": line, "st": "ok"}
+                    db.add_edit(self.cur_page["id"], -1, "insert", "", ch)
+                    new_chars.append(nc)
+            elif tag == "delete":
+                for k in range(i1, i2):
+                    ci = position_to_char(positions, k)
+                    if ci is not None:
+                        db.add_edit(self.cur_page["id"], ci, "delete", self.chars[ci]["t"], "")
+        # 行号由文本换行决定，已在上面逐字维护
+        self.chars = new_chars
+        text, positions, self.line_starts = build_text(self.chars)
+        self.cur_positions = positions
+        self.image.set_chars(self.chars)
+        self.dirty = True
+
+    # ---------------- saving ----------------
+    def save_now(self) -> None:
+        if not self.cur_page:
+            return
+        self.apply_text_edit()
+        db.save_page(self.cur_page["id"], chars=self.chars, lines=self.lines)
+        self.cur_page = db.load_page(self.cur_page["id"])
+        self.dirty = False
+        self.status.setText("已保存")
+
+    def autosave(self) -> None:
+        if self.dirty and self.cur_page:
+            self.save_now()
+
+    def confirm_page(self) -> None:
+        if not self.cur_page:
+            return
+        self.save_now()
+        db.save_page(self.cur_page["id"], status="done")
+        self.cur_page = db.load_page(self.cur_page["id"])
+        self.reload_tree()
+        self.status.setText("本页已确认")
+
+    def toggle_edit_mode(self, on: bool) -> None:
+        self.edit_mode = on
+        self.image.edit_mode = on
+        self.status.setText("框编辑：拖动选中框的边缘可改大小" if on else "浏览模式")
+
+    # ---------------- 标注 ----------------
+    def current_idx(self) -> int:
+        if 0 <= self.image.current < len(self.chars):
+            return self.image.current
+        return self.char_at_pos(self.text.cursor_pos())
+
+    def refresh_view(self, cursor: int | None = None, select: int | None = None) -> None:
+        text, positions, _ = build_text(self.chars)
+        self.cur_positions = positions
+        pos = self.text.cursor_pos() if cursor is None else cursor
+        self.image.set_chars(self.chars)
+        self.text.set_page_text(text)
+        self.text.set_cursor_pos(min(pos, len(text)))
+        if select is not None and 0 <= select < len(self.chars):
+            self.image.select(select)
+            self.text.highlight(self.cur_positions[select], 1)
+        self.dirty = True
+
+    def _crop_to_lib(self, idx: int, ch: str, subdir: str = "") -> Path | None:
+        if not self.cur_page or not (0 <= idx < len(self.chars)):
+            return None
+        c = self.chars[idx]
+        folder = CROP_DIR / subdir / safe_name(ch)
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"{self.cur_page['id']}_{idx}.png"
+        img = pipeline.page_image_path(self.cur_page["id"])
+        path = pipeline.crop_char(str(img), c, str(out))
+        return Path(path) if path else None
+
+    def mark_status(self, st: str) -> None:
+        idx = self.current_idx()
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        c["orig"] = c.get("orig") or c["t"]
+        if st == "ok" and c.get("orig"):
+            c["t"] = c["orig"]
+        if st == "unknown":
+            p = self._crop_to_lib(idx, c["t"], "_无法确认")
+            if p:
+                db.add_char_image("△", str(p), self.cur_page["id"], idx, source="unknown")
+            c["t"] = "△"
+        c["st"] = st
+        db.add_edit(self.cur_page["id"], idx, f"mark_{st}", c.get("orig", ""), c["t"])
+        label = {"unknown": "标为无法确认", "deleted": "标为删除", "wrong_kept": "标为错字保留"}.get(st, st)
+        self.refresh_view(select=idx)
+        self.status.setText(f"第 {idx + 1} 字已{label}")
+
+    def save_current_char(self) -> None:
+        idx = self.current_idx()
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        p = self._crop_to_lib(idx, c["t"])
+        if p:
+            dup = db.one("SELECT id FROM char_lib WHERE page_id=? AND char_idx=? AND ch=?",
+                         (self.cur_page["id"], idx, c["t"]))
+            if dup:
+                self.status.setText(f"“{c['t']}”已经入过库")
+                return
+            ph = pipeline.dhash(str(p))
+            db.add_char_image(c["t"], str(p), self.cur_page["id"], idx, phash=ph, source="manual")
+            self.status.setText(f"“{c['t']}”已入库")
+
+    def search_similar(self) -> None:
+        idx = self.current_idx()
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        from ..config import CACHE_DIR
+        tmp = CACHE_DIR / "_sim.png"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        pipeline.crop_char(str(pipeline.page_image_path(self.cur_page["id"])), c, str(tmp))
+        ph = pipeline.dhash(str(tmp))
+        if not ph:
+            return
+        rows = db.chars_with_phash(20000)
+
+        def dist(a: str, b: str) -> int:
+            return bin(int(a, 16) ^ int(b, 16)).count("1")
+
+        scored = sorted(((dist(ph, r["phash"]), r) for r in rows if r["phash"]), key=lambda x: x[0])[:36]
+        self.lib_list.clear()
+        for d, r in scored:
+            p = Path(r["crop_path"])
+            if not p.exists():
+                continue
+            it = QListWidgetItem(QIcon(str(p)), "")
+            it.setToolTip(f"{r['ch']} · 距离 {d}")
+            it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
+            self.lib_list.addItem(it)
+        self.status.setText(f"与当前字最像的 {len(self.lib_list)} 张（左边最近）")
+
+    def edit_note(self) -> None:
+        if not self.cur_page:
+            return
+        txt, ok = QInputDialog.getMultiLineText(self, "页面备注", "写点提示（可为空）：", self.cur_page.get("note") or "")
+        if ok:
+            db.save_page(self.cur_page["id"], note=txt)
+            self.cur_page = db.load_page(self.cur_page["id"])
+            self._update_page_label()
+
+    # ---------------- 跳转 ----------------
+    def jump_to(self, pid: str, idx: int = -1, push: bool = True) -> None:
+        if self.cur_page and self.cur_page["id"] != pid:
+            self.save_now()
+            if push:
+                self.history.append((self.cur_page["id"], max(0, self.current_idx())))
+        if self.cur_page and self.cur_page["id"] == pid:
+            return
+        self.load_page(pid)
+        self.sync_tree(pid)
+        if 0 <= idx < len(self.chars):
+            self.image.select(idx)
+            self.text.highlight(self.cur_positions[idx], 1)
+
+    def sync_tree(self, pid: str) -> None:
+        self.tree.blockSignals(True)
+        it = self.tree.invisibleRootItem()
+        found = None
+        for i in range(it.childCount()):
+            book = it.child(i)
+            for j in range(book.childCount()):
+                ch = book.child(j)
+                if ch.data(0, Qt.UserRole) == ("page", pid):
+                    found = ch
+                    break
+            if found:
+                break
+        if found:
+            self.tree.setCurrentItem(found)
+        self.tree.blockSignals(False)
+
+    def on_lib_click(self, item: QListWidgetItem) -> None:
+        data = item.data(Qt.UserRole)
+        if not data:
+            return
+        pid, idx = data
+        self.jump_to(pid, int(idx))
+
+    def step_page(self, delta: int) -> None:
+        if not self.cur_page:
+            return
+        pages = db.pages_of(self.cur_page["book_id"])
+        ids = [p["id"] for p in pages]
+        try:
+            i = ids.index(self.cur_page["id"])
+        except ValueError:
+            i = 0
+        j = i + delta
+        if 0 <= j < len(ids):
+            self.jump_to(ids[j])
+
+    def go_back(self) -> None:
+        if not self.history:
+            return
+        pid, idx = self.history.pop()
+        self.jump_to(pid, idx, push=False)
+
+    def toggle_boxes(self, on: bool) -> None:
+        self.image.toggle_boxes(on)
+
+    def on_image_context(self, idx: int, gpos) -> None:
+        if not self.cur_page:
+            return
+        m = QMenu(self)
+        if 0 <= idx < len(self.chars):
+            m.addAction("入库此字（Ctrl+L）", self.save_current_char)
+            m.addAction("检索此字", lambda: (self.lib_search.setText(self.chars[idx]["t"]), self.search_lib()))
+            m.addAction("找相似字形（Ctrl+Shift+L）", self.search_similar)
+            m.addSeparator()
+            m.addAction("标为无法确认（Ctrl+U）", lambda: self.mark_status("unknown"))
+            m.addAction("标为删除（Del）", lambda: self.mark_status("deleted"))
+            m.addAction("标为错字保留（Ctrl+K）", lambda: self.mark_status("wrong_kept"))
+            m.addAction("恢复正常", lambda: self.mark_status("ok"))
+            m.addSeparator()
+        m.addAction("显示 / 隐藏所有框（Ctrl+B）", lambda: self.image.toggle_boxes())
+        m.addAction("重跑本页 OCR", self.redo_ocr)
+        m.addAction("页面备注…", self.edit_note)
+        m.addAction("标记本页为特殊", self.mark_special)
+        m.exec(gpos)
+
+    def mark_special(self) -> None:
+        if not self.cur_page:
+            return
+        self.save_now()
+        db.save_page(self.cur_page["id"], status="special")
+        self.cur_page = db.load_page(self.cur_page["id"])
+        self.reload_tree()
+        self._update_page_label()
+        self.status.setText("本页已标为特殊")
+
+    def _update_page_label(self) -> None:
+        if not self.cur_page:
+            return
+        st = {"pending": "未完成", "done": "已确认", "special": "特殊"}.get(self.cur_page["status"], self.cur_page["status"])
+        note = " · 有备注" if (self.cur_page.get("note") or "").strip() else ""
+        self.page_label.setText(f"第 {self.cur_page['page_no']} 页 · {st}{note} · {len(self.chars)} 字")
+
+    # ---------------- actions ----------------
+    def new_book(self) -> None:
+        title, ok = QInputDialog.getText(self, "新建日记本", "标题（如：第18本 高三上）")
+        if not ok or not title.strip():
+            return
+        year, ok2 = QInputDialog.getInt(self, "年份", "年份（可留 0 表示未知）", 0, 0, 2100)
+        db.add_book(title.strip(), seq=db.one("SELECT COUNT(*) c FROM books")["c"] + 1,
+                    year=year if (ok2 and year) else None)
+        self.reload_tree()
+
+    def import_images(self) -> None:
+        cur = self.tree.currentItem()
+        book_id = None
+        while cur:
+            kind, ident = cur.data(0, Qt.UserRole)
+            if kind == "book":
+                book_id = ident
+                break
+            cur = cur.parent()
+        if not book_id:
+            QMessageBox.information(self, "提示", "请先在左侧选中一个日记本")
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择照片", "", "图片 (*.png *.jpg *.jpeg *.bmp)")
+        if not paths:
+            return
+        dlg = QProgressDialog("准备中…", "取消", 0, len(paths), self)
+        dlg.setWindowModality(Qt.WindowModal)
+        worker = ImportWorker(book_id, paths, self)
+        worker.progress.connect(lambda s: dlg.setLabelText(s))
+        worker.done.connect(lambda n: (dlg.close(), self.reload_tree(), self.status.setText(f"导入 {n} 页")))
+        worker.failed.connect(lambda e: (dlg.close(), QMessageBox.critical(self, "导入失败", e)))
+        dlg.canceled.connect(worker.terminate)
+        worker.start()
+        dlg.exec()
+
+    def redo_ocr(self) -> None:
+        if not self.cur_page:
+            return
+        if QMessageBox.question(self, "重跑 OCR", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
+            return
+        try:
+            pipeline.redo_ocr(self.cur_page["id"])
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "失败", str(e))
+            return
+        self.load_page(self.cur_page["id"])
+
+    # ---------------- library ----------------
+    def search_lib(self) -> None:
+        ch = self.lib_search.text().strip()
+        if not ch:
+            return
+        rows = db.search_chars(ch, 300)
+        self.lib_list.clear()
+        for r in rows:
+            p = Path(r["crop_path"])
+            if not p.exists():
+                continue
+            it = QListWidgetItem(QIcon(str(p)), "")
+            it.setToolTip(f"{ch} · {Path(r['crop_path']).name}")
+            it.setData(Qt.UserRole, (r["page_id"], r["char_idx"]))
+            self.lib_list.addItem(it)
+        self.status.setText(f"字库中“{ch}”共 {len(rows)} 张")
+
+    def add_current_to_lib(self) -> None:
+        idx = self.image.current
+        if idx < 0 or not self.cur_page:
+            return
+        c = self.chars[idx]
+        out = CROP_DIR / c["t"] / f"{self.cur_page['id']}_{idx}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        path = pipeline.crop_char(str(pipeline.page_image_path(self.cur_page["id"])), c, str(out))
+        if path:
+            db.add_char_image(c["t"], path, self.cur_page["id"], idx, source="manual")
+            self.status.setText(f"“{c['t']}”已入库")
+
+
+# ---------------- helpers ----------------
+
+def safe_name(ch: str) -> str:
+    """把字变成可用的目录名（Windows 不允许 \\ / : * ? " < > |）。"""
+    bad = '\\/:*?"<>|'
+    t = "".join("_" if c in bad else c for c in ch)
+    t = t.strip().strip(".")
+    return t or "空"
+
+
+def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
+    """chars → 纯文本；返回（文本, 每个字在文本中的位置, 每行起始位置）。"""
+    out: list[str] = []
+    positions: list[int] = []
+    line_starts: list[int] = []
+    offset = 0
+    line = None
+    for c in chars:
+        ln = c.get("line", 0)
+        if ln != line:
+            if out:
+                out.append("\n")
+                offset += 1
+            line = ln
+            line_starts.append(offset)
+        positions.append(offset)
+        t = c["t"]
+        out.append(t)
+        offset += len(t)
+    return "".join(out), positions, line_starts
+
+
+def position_to_char(positions: list[int], pos: int) -> int | None:
+    i = bisect.bisect_left(positions, pos)
+    if i < len(positions) and positions[i] == pos:
+        return i
+    return None
+
+
+def run() -> int:
+    import sys
+    app = QApplication(sys.argv)
+    w = MainWindow()
+    w.show()
+    return app.exec()

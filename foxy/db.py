@@ -1,0 +1,232 @@
+"""SQLite 数据层。
+
+页面文本不单独建表：每页的字符（含框、状态）作为一个 JSON 数组存在 pages.chars_json 里，
+保证"字 ↔ 框"永远一一对应；字图库单独建表，存裁剪图路径与哈希。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterable
+
+from .config import DB_PATH
+
+_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS books (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    seq         INTEGER DEFAULT 0,
+    year        INTEGER,
+    term        TEXT,
+    note        TEXT DEFAULT '',
+    created_at  REAL
+);
+CREATE TABLE IF NOT EXISTS pages (
+    id          TEXT PRIMARY KEY,
+    book_id     TEXT NOT NULL,
+    page_no     INTEGER NOT NULL,
+    image_path  TEXT NOT NULL,
+    width       INTEGER DEFAULT 0,
+    height      INTEGER DEFAULT 0,
+    status      TEXT DEFAULT 'pending',   -- pending | done | special
+    note        TEXT DEFAULT '',
+    engine      TEXT DEFAULT '',
+    lines_json  TEXT DEFAULT '[]',
+    chars_json  TEXT DEFAULT '[]',
+    created_at  REAL,
+    updated_at  REAL,
+    UNIQUE(book_id, page_no)
+);
+CREATE TABLE IF NOT EXISTS char_lib (
+    id          TEXT PRIMARY KEY,
+    ch          TEXT NOT NULL,
+    crop_path   TEXT NOT NULL,
+    page_id     TEXT,
+    char_idx    INTEGER,
+    phash       TEXT,
+    source      TEXT DEFAULT 'manual',    -- manual | ocr
+    note        TEXT DEFAULT '',
+    created_at  REAL
+);
+CREATE TABLE IF NOT EXISTS edits (
+    id          TEXT PRIMARY KEY,
+    page_id     TEXT,
+    char_idx    INTEGER,
+    kind        TEXT,
+    before      TEXT,
+    after       TEXT,
+    ts          REAL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pages_book ON pages(book_id, page_no);
+CREATE INDEX IF NOT EXISTS idx_lib_ch ON char_lib(ch);
+CREATE INDEX IF NOT EXISTS idx_edits_page ON edits(page_id);
+"""
+
+
+def now() -> float:
+    return time.time()
+
+
+def uid() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def conn() -> sqlite3.Connection:
+    global _conn
+    with _lock:
+        if _conn is None:
+            _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+            _conn.row_factory = sqlite3.Row
+            _conn.execute("PRAGMA journal_mode=WAL")
+            _conn.executescript(SCHEMA)
+            _conn.commit()
+        return _conn
+
+
+def q(sql: str, args: Iterable[Any] = ()) -> list[sqlite3.Row]:
+    with _lock:
+        return conn().execute(sql, tuple(args)).fetchall()
+
+
+def one(sql: str, args: Iterable[Any] = ()) -> sqlite3.Row | None:
+    with _lock:
+        return conn().execute(sql, tuple(args)).fetchone()
+
+
+def x(sql: str, args: Iterable[Any] = ()) -> None:
+    with _lock:
+        c = conn()
+        c.execute(sql, tuple(args))
+        c.commit()
+
+
+# ---------------- books ----------------
+
+def add_book(title: str, seq: int = 0, year: int | None = None, term: str = "", note: str = "") -> str:
+    bid = uid()
+    x("INSERT INTO books(id,title,seq,year,term,note,created_at) VALUES(?,?,?,?,?,?,?)",
+      (bid, title, seq, year, term, note, now()))
+    return bid
+
+
+def books() -> list[sqlite3.Row]:
+    return q("SELECT * FROM books ORDER BY COALESCE(year,9999), seq, title")
+
+
+def pages_of(book_id: str) -> list[sqlite3.Row]:
+    return q("SELECT * FROM pages WHERE book_id=? ORDER BY page_no", (book_id,))
+
+
+def page(page_id: str) -> sqlite3.Row | None:
+    return one("SELECT * FROM pages WHERE id=?", (page_id,))
+
+
+def page_by_no(book_id: str, page_no: int) -> sqlite3.Row | None:
+    return one("SELECT * FROM pages WHERE book_id=? AND page_no=?", (book_id, page_no))
+
+
+def next_page_no(book_id: str) -> int:
+    r = one("SELECT MAX(page_no) m FROM pages WHERE book_id=?", (book_id,))
+    return int(r["m"] or 0) + 1
+
+
+def add_page(book_id: str, page_no: int, image_path: str, width: int = 0, height: int = 0) -> str:
+    pid = uid()
+    t = now()
+    x("INSERT INTO pages(id,book_id,page_no,image_path,width,height,status,created_at,updated_at) "
+      "VALUES(?,?,?,?,?,?, 'pending', ?,?)", (pid, book_id, page_no, image_path, width, height, t, t))
+    return pid
+
+
+def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
+              status: str | None = None, note: str | None = None, engine: str | None = None) -> None:
+    sets, args = [], []
+    if lines is not None:
+        sets.append("lines_json=?"); args.append(json.dumps(lines, ensure_ascii=False))
+    if chars is not None:
+        sets.append("chars_json=?"); args.append(json.dumps(chars, ensure_ascii=False))
+    if status is not None:
+        sets.append("status=?"); args.append(status)
+    if note is not None:
+        sets.append("note=?"); args.append(note)
+    if engine is not None:
+        sets.append("engine=?"); args.append(engine)
+    sets.append("updated_at=?"); args.append(now())
+    args.append(pid)
+    x(f"UPDATE pages SET {', '.join(sets)} WHERE id=?", args)
+
+
+def load_page(pid: str) -> dict | None:
+    r = page(pid)
+    if not r:
+        return None
+    d = dict(r)
+    d["lines"] = json.loads(d.pop("lines_json") or "[]")
+    d["chars"] = json.loads(d.pop("chars_json") or "[]")
+    return d
+
+
+def page_stats() -> dict:
+    rows = q("SELECT status, COUNT(*) c FROM pages GROUP BY status")
+    d = {r["status"]: r["c"] for r in rows}
+    d["total"] = sum(d.values())
+    d["lib"] = one("SELECT COUNT(*) c FROM char_lib")["c"]
+    return d
+
+
+# ---------------- char library ----------------
+
+def add_char_image(ch: str, crop_path: str, page_id: str | None, char_idx: int | None,
+                   phash: str = "", source: str = "manual", note: str = "") -> str:
+    cid = uid()
+    x("INSERT INTO char_lib(id,ch,crop_path,page_id,char_idx,phash,source,note,created_at) "
+      "VALUES(?,?,?,?,?,?,?,?,?)", (cid, ch, crop_path, page_id, char_idx, phash, source, note, now()))
+    return cid
+
+
+def search_chars(ch: str, limit: int = 200) -> list[sqlite3.Row]:
+    return q("SELECT * FROM char_lib WHERE ch=? ORDER BY created_at DESC LIMIT ?", (ch, limit))
+
+
+def chars_with_phash(limit: int = 5000) -> list[sqlite3.Row]:
+    return q("SELECT * FROM char_lib WHERE phash<>'' ORDER BY created_at DESC LIMIT ?", (limit,))
+
+
+def delete_char_image(cid: str) -> None:
+    r = one("SELECT * FROM char_lib WHERE id=?", (cid,))
+    if r:
+        try:
+            Path(r["crop_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+        x("DELETE FROM char_lib WHERE id=?", (cid,))
+
+
+def add_edit(page_id: str, char_idx: int, kind: str, before: str, after: str) -> None:
+    x("INSERT INTO edits(id,page_id,char_idx,kind,before,after,ts) VALUES(?,?,?,?,?,?,?)",
+      (uid(), page_id, char_idx, kind, before, after, now()))
+
+
+def edits_of(page_id: str) -> list[sqlite3.Row]:
+    return q("SELECT * FROM edits WHERE page_id=? ORDER BY ts", (page_id,))
+
+
+def get_setting(key: str, default: str = "") -> str:
+    r = one("SELECT value FROM settings WHERE key=?", (key,))
+    return r["value"] if r else default
+
+
+def set_setting(key: str, value: str) -> None:
+    x("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      (key, value))

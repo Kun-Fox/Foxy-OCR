@@ -1,0 +1,393 @@
+"""版面切分：把页面照片扶正裁出来，找出文本行，再把每行切成逐字的框。
+
+顺序：
+1. detect_page：找白色纸面 → 透视变换 → 去倾斜；输出"干净页"（后续显示与框坐标都用它）
+2. find_bands：墨迹行投影 → 文本带
+3. split_chars：带内按墨迹质量切分，切点吸附到投影谷底
+
+OCR 只负责"这一行是什么字"，几何全部由这里给出。
+"""
+from __future__ import annotations
+
+import numpy as np
+import cv2
+
+
+def imread_gray(path: str) -> np.ndarray:
+    data = np.fromfile(path, dtype=np.uint8)  # 兼容后缀与实际格式不一致
+    img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise ValueError(f"无法读取图片: {path}")
+    return img
+
+
+def imread_color(path: str) -> np.ndarray:
+    data = np.fromfile(path, dtype=np.uint8)
+    img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError(f"无法读取图片: {path}")
+    return img
+
+
+def _order_pts(pts: np.ndarray) -> np.ndarray:
+    pts = pts.reshape(4, 2).astype(np.float32)
+    s = pts.sum(axis=1)
+    d = np.diff(pts, axis=1).ravel()
+    return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], np.float32)
+
+
+def deskew(gray: np.ndarray) -> tuple[np.ndarray, float]:
+    """用长横线（笔记本印刷线）估计残余倾角，返回（旋转后的图, 角度）。"""
+    h, w = gray.shape
+    s = 1000.0 / max(h, w)
+    small = cv2.resize(gray, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+    edges = cv2.Canny(small, 60, 160)
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 1800, threshold=80,
+                            minLineLength=int(small.shape[1] * 0.35), maxLineGap=60)
+    if lines is None:
+        return gray, 0.0
+    angs = []
+    for l in np.asarray(lines).reshape(-1, 4):
+        x1, y1, x2, y2 = map(int, l)
+        if x2 == x1:
+            continue
+        a = np.degrees(np.arctan2(y2 - y1, x2 - x1))
+        if abs(a) < 6:
+            angs.append(a)
+    if len(angs) < 5:
+        return gray, 0.0
+    angle = float(np.median(angs))
+    if abs(angle) < 0.15:
+        return gray, 0.0
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+    out = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return out, angle
+
+
+def detect_page(color: np.ndarray) -> tuple[np.ndarray, bool]:
+    """返回（扶正后的页图, 是否成功检测到纸面）。"""
+    h, w = color.shape[:2]
+    scale = 900.0 / max(h, w)
+    small = cv2.resize(color, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else color
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    _, bright = cv2.threshold(gray, 135, 255, cv2.THRESH_BINARY)
+    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    cnts, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return color, False
+    c = max(cnts, key=cv2.contourArea)
+    if cv2.contourArea(c) < 0.2 * small.shape[0] * small.shape[1]:
+        return color, False
+    peri = cv2.arcLength(c, True)
+    approx = cv2.approxPolyDP(c, 0.02 * peri, True)
+    if len(approx) == 4:
+        quad = _order_pts(approx) / scale
+    else:
+        rect = cv2.minAreaRect(c)
+        quad = _order_pts(cv2.boxPoints(rect)) / scale
+    (tl, tr, br, bl) = quad
+    wA = np.linalg.norm(br - bl); wB = np.linalg.norm(tr - tl)
+    hA = np.linalg.norm(tr - br); hB = np.linalg.norm(tl - bl)
+    W, H = int(max(wA, wB)), int(max(hA, hB))
+    if W < 200 or H < 200:
+        return color, False
+    dst = np.array([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]], np.float32)
+    M = cv2.getPerspectiveTransform(quad, dst)
+    warped = cv2.warpPerspective(color, M, (W, H), flags=cv2.INTER_CUBIC)
+    if warped.shape[0] > warped.shape[1]:  # 保持竖版
+        pass
+    else:
+        warped = cv2.rotate(warped, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return warped, True
+
+
+def _ink(gray: np.ndarray, thresh: int = 120, margin: float = 0.03) -> np.ndarray:
+    ink = (gray < thresh).astype(np.uint8)
+    m = int(ink.shape[1] * margin)
+    ink[:, :m] = 0
+    ink[:, ink.shape[1] - m:] = 0
+    top = int(ink.shape[0] * 0.02)
+    ink[:top, :] = 0
+    ink[ink.shape[0] - top:, :] = 0
+    return ink
+
+
+def detect_rules(gray: np.ndarray) -> list[int]:
+    """在左侧页边空白条里找笔记本印刷横线，拟合成等差序列，返回整页的横线 y 坐标。"""
+    H, W = gray.shape
+    x0, x1 = int(W * 0.02), int(W * 0.06)
+    strip = gray[:, x0:x1]
+    # 每行的背景亮度（取中间 80% 宽度的中位数），用来做相对阈值
+    prof = (strip < (np.median(gray[:, int(W * 0.1):int(W * 0.9)], axis=1)[:, None] - 30)).sum(axis=1)
+    thr = max(20, int(0.55 * strip.shape[1]))
+    on = prof > thr
+    peaks = []
+    y = 0
+    while y < H:
+        if on[y]:
+            y0 = y
+            while y < H and on[y]:
+                y += 1
+            peaks.append((y0 + y - 1) / 2)
+        else:
+            y += 1
+    if len(peaks) < 5:
+        return []
+    diffs = np.diff(peaks)
+    diffs = diffs[(diffs > 90) & (diffs < 280)]
+    if len(diffs) < 3:
+        return []
+    hist: dict[int, int] = {}
+    for d in diffs:
+        hist[int(round(d / 2) * 2)] = hist.get(int(round(d / 2) * 2), 0) + 1
+    P = max(hist.items(), key=lambda kv: kv[1])[0]
+    near = [d for d in diffs if abs(d - P) <= 12]
+    if len(near) >= 2:
+        P = float(np.median(near))
+    if P < 60 or P > 300:
+        return []
+    y_ref = peaks[0]
+    ks = [int(round((y - y_ref) / P)) for y in peaks]
+    A = np.vstack([[1] * len(ks), ks]).T.astype(np.float64)
+    b = np.array(peaks, np.float64)
+    coef, *_ = np.linalg.lstsq(A, b, rcond=None)
+    a0, P = float(coef[0]), float(coef[1])
+    kmin = int(np.floor((0 - a0) / P)) - 1
+    kmax = int(np.ceil((H - a0) / P)) + 1
+    return [int(round(a0 + k * P)) for k in range(kmin, kmax + 1) if -P < a0 + k * P < H + P]
+
+
+def bands_from_rules(rules: list[int], H: int) -> list[tuple[int, int]]:
+    out = []
+    for i in range(len(rules) - 1):
+        a, b = rules[i], rules[i + 1]
+        top, bot = max(0, a + 3), min(H, b - 2)
+        if bot - top >= 40:
+            out.append((top, bot))
+    return out
+
+
+def uniform_bands(ink: np.ndarray, n: int) -> list[tuple[int, int]]:
+    """按 OCR 行数把正文区域均分，切点吸附到行投影的局部谷底。"""
+    if n <= 0:
+        return []
+    H, W = ink.shape
+    row = ink.sum(axis=1).astype(np.float64)
+    rows = np.where(row > max(3, W * 0.002))[0]
+    if len(rows) == 0:
+        return []
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    span = y1 - y0
+    if span < n * 10:
+        step = max(1, span // max(1, n))
+        return [(y0 + i * step, min(y1, y0 + (i + 1) * step)) for i in range(n)]
+    step = span / n
+    cuts = [y0]
+    for i in range(1, n):
+        target = y0 + i * step
+        lo = max(cuts[-1] + 8, int(target - step * 0.3))
+        hi = min(y1 - 8, int(target + step * 0.3))
+        if hi <= lo:
+            cuts.append(int(target))
+            continue
+        cuts.append(lo + int(np.argmin(row[lo:hi])))
+    cuts.append(y1)
+    return [(cuts[i], cuts[i + 1]) for i in range(n) if cuts[i + 1] - cuts[i] >= 8]
+
+
+def refine_bands(ink: np.ndarray, bands: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """在均分带附近找真正有笔迹的连续行，消掉拍歪和行距不均造成的偏移。"""
+    H = ink.shape[0]
+    row = ink.sum(axis=1).astype(np.float64)
+    thr = max(2.0, ink.shape[1] * 0.004)
+    out = []
+    for a, b in bands:
+        c = (a + b) // 2
+        lo = max(0, a - (b - a) // 2)
+        hi = min(H, b + (b - a) // 2)
+        seg = row[lo:hi]
+        on = seg > thr
+        # 找包含中心且最长的一段连续笔迹
+        best = None
+        y = 0
+        while y < len(on):
+            if on[y]:
+                y0 = y
+                while y < len(on) and (on[y] or (y + 5 < len(on) and on[y:y + 5].any())):
+                    y += 1
+                if best is None or (y - y0) > (best[1] - best[0]):
+                    best = (y0, y)
+            else:
+                y += 1
+        if best is None:
+            out.append((a, b))
+            continue
+        na, nb = lo + best[0] - 6, lo + best[1] + 6
+        out.append((max(0, na), min(H, nb)))
+    return out
+
+
+def find_bands(ink: np.ndarray, gap: int = 6, min_h: int = 12, min_ink: int = 50) -> list[tuple[int, int]]:
+    H, W = ink.shape
+    row = ink.sum(axis=1)
+    thr = max(2, int(W * 0.004))
+    on = row > thr
+    bands: list[list[int]] = []
+    y = 0
+    while y < H:
+        if not on[y]:
+            y += 1
+            continue
+        y0 = y
+        while True:
+            nxt, g = y + 1, 0
+            while nxt < H and not on[nxt] and g < gap:
+                nxt += 1
+                g += 1
+            if nxt < H and on[nxt]:
+                y = nxt
+            else:
+                break
+        y1 = min(H, y + 1)
+        y = y1
+        seg = ink[y0:y1]
+        if y1 - y0 < min_h or seg.sum() < min_ink:
+            continue
+        cols = seg.sum(axis=0)
+        xs = np.where(cols > 0)[0]
+        if len(xs) == 0:
+            continue
+        if xs[-1] - xs[0] < W * 0.10:   # 太短：可能是页码/污点
+            continue
+        bands.append([y0, y1])
+    if not bands:
+        return []
+    # 异常高的带：从中间墨迹最少的行切开（两行粘在一起）
+    med = float(np.median([b[1] - b[0] for b in bands]))
+    out: list[tuple[int, int]] = []
+    for y0, y1 in bands:
+        if (y1 - y0) > med * 1.75:
+            mid_lo, mid_hi = y0 + int((y1 - y0) * 0.3), y0 + int((y1 - y0) * 0.7)
+            if mid_hi > mid_lo:
+                cut = mid_lo + int(np.argmin(row[mid_lo:mid_hi]))
+                out.append((y0, cut)); out.append((cut, y1))
+                continue
+        out.append((y0, y1))
+    return out
+
+
+def band_extent(ink: np.ndarray, y0: int, y1: int, pad: int = 2) -> tuple[int, int]:
+    seg = ink[y0:y1]
+    xs = np.where(seg.sum(axis=0) > 0)[0]
+    if len(xs) == 0:
+        return 0, 0
+    return max(0, int(xs[0]) - pad), min(ink.shape[1], int(xs[-1]) + 1 + pad)
+
+
+def split_chars(ink: np.ndarray, y0: int, y1: int, n: int, x0: int, x1: int) -> list[tuple[int, int]]:
+    """在 [x0,x1] 内等宽切 n 份，切点吸附到附近墨迹投影的谷底。"""
+    if n <= 0:
+        return []
+    if x1 - x0 < n:
+        step = max(1, (x1 - x0) // n)
+        return [(x0 + i * step, x0 + (i + 1) * step) for i in range(n)]
+    seg = ink[y0:y1, x0:x1]
+    col = seg.sum(axis=0).astype(np.float64)
+    cell = (x1 - x0) / n
+    cuts = [x0]
+    for i in range(1, n):
+        base = x0 + i * cell
+        lo = max(cuts[-1] + 2, int(base - cell * 0.3))
+        hi = min(x1 - 2, int(base + cell * 0.3))
+        if hi <= lo:
+            cuts.append(int(base))
+            continue
+        idx = lo + int(np.argmin(col[lo - x0:hi - x0]))
+        cuts.append(idx)
+    cuts.append(x1)
+    boxes = []
+    for i in range(n):
+        a, b = cuts[i], cuts[i + 1]
+        if b <= a:
+            b = min(x1, a + 1)
+        boxes.append((a, b))
+    return boxes
+
+
+def _expected_chars(width: int, height: int) -> float:
+    return max(1.0, width / max(10.0, height * 0.92))
+
+
+def align_lines(text_lines: list[str], heights: list[int], widths: list[int]) -> list[list[int]]:
+    """把 OCR 行按顺序分配给物理行带；返回每个带对应的文本行下标。"""
+    n, m = len(heights), len(text_lines)
+    if n == 0:
+        return []
+    if m == 0:
+        return [[] for _ in range(n)]
+    if n == m:
+        return [[i] for i in range(n)]
+    INF = float("inf")
+    exp = [_expected_chars(widths[j], heights[j]) for j in range(n)]
+    dp = [[INF] * (m + 1) for _ in range(n + 1)]
+    back = [[0] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for j in range(1, n + 1):
+        for i in range(m + 1):
+            for k in range(0, min(i, 3) + 1):
+                if dp[j - 1][i - k] == INF:
+                    continue
+                if k == 0:
+                    cost = 0.8 * exp[j - 1]
+                else:
+                    chars = sum(len(text_lines[i - k + t]) for t in range(k))
+                    cost = abs(chars - exp[j - 1]) + 0.3 * (k - 1)
+                v = dp[j - 1][i - k] + cost
+                if v < dp[j][i]:
+                    dp[j][i] = v
+                    back[j][i] = k
+    groups: list[list[int]] = []
+    i = m
+    for j in range(n, 0, -1):
+        k = back[j][i]
+        groups.append(list(range(i - k, i)))
+        i -= k
+    groups.reverse()
+    return groups
+
+
+def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
+    """裁页→扶正→存盘→切行切字。返回页面结构，坐标均相对于 out_path 这张图。"""
+    color = imread_color(path)
+    warped, ok = detect_page(color)
+    gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
+    gray2, angle = deskew(gray)
+    if angle:
+        h, w = gray.shape
+        M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+        warped = cv2.warpAffine(warped, M, (w, h), flags=cv2.INTER_CUBIC,
+                                borderMode=cv2.BORDER_REPLICATE)
+        gray = gray2
+    cv2.imwrite(out_path, warped, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    H, W = gray.shape[:2]
+    ink = _ink(gray)
+    bands = uniform_bands(ink, len(text_lines)) if text_lines else []
+    if not bands:
+        bands = find_bands(ink)
+    if not bands:
+        return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": []}
+    heights = [y1 - y0 for y0, y1 in bands]
+    extents = [band_extent(ink, y0, y1) for y0, y1 in bands]
+    widths = [max(1, x1 - x0) for x0, x1 in extents]
+    groups = align_lines(text_lines, heights, widths)
+    lines = []
+    for j, (y0, y1) in enumerate(bands):
+        x0, x1 = extents[j]
+        txt = "".join(text_lines[i] for i in groups[j])
+        n = len(txt)
+        cells = split_chars(ink, y0, y1, n, x0, x1) if n else []
+        lines.append({
+            "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
+            "chars": [{"t": txt[i], "x0": int(cells[i][0]), "x1": int(cells[i][1])} for i in range(n)],
+        })
+    return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}

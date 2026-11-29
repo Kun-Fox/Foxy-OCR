@@ -1,0 +1,200 @@
+"""左图：显示整页照片，叠加每个字的框，支持缩放、点击选中、拖动改框。"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal, QRectF, QPointF
+from PySide6.QtGui import QPixmap, QPen, QColor, QBrush, QPainter, QImage
+from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
+
+STATUS_COLOR = {
+    "ok": QColor(70, 130, 220, 190),
+    "fixed": QColor(40, 170, 90, 210),
+    "deleted": QColor(150, 150, 150, 200),
+    "unknown": QColor(240, 150, 30, 220),
+    "wrong_kept": QColor(170, 90, 210, 200),
+}
+
+
+class ImageView(QGraphicsView):
+    charClicked = Signal(int)
+    boxChanged = Signal(int, int, int, int)   # idx, x0, y0, x1, y1
+    contextRequested = Signal(int, object)    # idx, global pos
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scene_ = QGraphicsScene(self)
+        self.setScene(self.scene_)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor(28, 28, 32))
+        self.pix_item: QGraphicsPixmapItem | None = None
+        self.rects: list[QGraphicsRectItem] = []
+        self.current = -1
+        self.edit_mode = False
+        self._resize: tuple[int, int] | None = None   # (idx, edge)
+        self._move: tuple[int, QPointF, QRectF] | None = None
+        self._drag_origin = QPointF()
+        self._orig_rect: QRectF | None = None
+        self.show_boxes = True
+
+    # ---------------- data ----------------
+    def set_page(self, image_path: str, chars: list[dict]) -> None:
+        self.scene_.clear()
+        self.rects = []
+        self.current = -1
+        img = QImage(image_path)
+        self.pix_item = self.scene_.addPixmap(QPixmap.fromImage(img))
+        self.scene_.setSceneRect(QRectF(img.rect()))
+        self.set_chars(chars)
+        self.fit_width()
+
+    def set_chars(self, chars: list[dict]) -> None:
+        for r in self.rects:
+            self.scene_.removeItem(r)
+        self.rects = []
+        for i, c in enumerate(chars):
+            r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
+            r.setData(0, i)
+            r.setPen(self._pen_for(c.get("st", "ok"), False))
+            r.setBrush(QBrush(Qt.NoBrush))
+            r.setVisible(self.show_boxes)
+            self.scene_.addItem(r)
+            self.rects.append(r)
+        self.current = -1
+
+    def _pen_for(self, status: str, selected: bool) -> QPen:
+        col = STATUS_COLOR.get(status, STATUS_COLOR["ok"])
+        if selected:
+            p = QPen(QColor(255, 60, 60, 240), 2)
+            p.setCosmetic(True)
+            return p
+        p = QPen(col, 1)
+        p.setCosmetic(True)
+        if status == "deleted":
+            p.setStyle(Qt.DashLine)
+        return p
+
+    def update_rect(self, idx: int, ch: dict, status: str | None = None) -> None:
+        if 0 <= idx < len(self.rects):
+            r = self.rects[idx]
+            r.setRect(QRectF(ch["x0"], ch["y0"], max(2, ch["x1"] - ch["x0"]), max(2, ch["y1"] - ch["y0"])))
+            r.setPen(self._pen_for(status or ch.get("st", "ok"), idx == self.current))
+
+    def select(self, idx: int) -> None:
+        if self.current != -1 and self.current < len(self.rects):
+            r = self.rects[self.current]
+            r.setPen(self._pen_for(r.data(1) or "ok", False))
+        self.current = idx
+        if 0 <= idx < len(self.rects):
+            self.rects[idx].setPen(self._pen_for(self.rects[idx].data(1) or "ok", True))
+            self.ensureVisible(self.rects[idx], 40, 40)
+
+    def set_status_visual(self, idx: int, status: str) -> None:
+        if 0 <= idx < len(self.rects):
+            self.rects[idx].setData(1, status)
+            self.rects[idx].setPen(self._pen_for(status, idx == self.current))
+
+    def toggle_boxes(self, on: bool | None = None) -> bool:
+        self.show_boxes = (not self.show_boxes) if on is None else on
+        for r in self.rects:
+            r.setVisible(self.show_boxes)
+        return self.show_boxes
+
+    # ---------------- view ----------------
+    def fit_width(self) -> None:
+        if self.pix_item:
+            self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
+            self.scale(0.98, 0.98)
+
+    def wheelEvent(self, ev):
+        if ev.modifiers() & Qt.ControlModifier:
+            f = 1.15 if ev.angleDelta().y() > 0 else 1 / 1.15
+            self.scale(f, f)
+        else:
+            super().wheelEvent(ev)
+
+    # ---------------- interaction ----------------
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            item = self.itemAt(ev.position().toPoint())
+            if isinstance(item, QGraphicsRectItem):
+                idx = int(item.data(0))
+                if self.edit_mode:
+                    pos = self.mapToScene(ev.position().toPoint())
+                    if idx == self.current:
+                        edge = self._edge_at(item, pos)
+                        if edge is not None:
+                            self._resize = (idx, edge)
+                            self._drag_origin = pos
+                            self._orig_rect = item.rect()
+                            return
+                    self._move = (idx, pos, item.rect())
+                    self.select(idx)
+                    return
+                self.select(idx)
+                self.charClicked.emit(idx)
+                return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._resize:
+            idx, edge = self._resize
+            pos = self.mapToScene(ev.position().toPoint())
+            d = pos - self._drag_origin
+            r = QRectF(self._orig_rect)
+            if edge & 1:
+                r.setLeft(r.left() + d.x())
+            if edge & 2:
+                r.setRight(r.right() + d.x())
+            if edge & 4:
+                r.setTop(r.top() + d.y())
+            if edge & 8:
+                r.setBottom(r.bottom() + d.y())
+            if r.width() < 3:
+                r.setWidth(3)
+            if r.height() < 3:
+                r.setHeight(3)
+            self.rects[idx].setRect(r)
+            return
+        if self._move:
+            idx, origin, rect0 = self._move
+            d = self.mapToScene(ev.position().toPoint()) - origin
+            self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._resize:
+            idx, _ = self._resize
+            r = self.rects[idx].rect()
+            self._resize = None
+            self.boxChanged.emit(idx, int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
+            return
+        if self._move:
+            idx, _, _ = self._move
+            r = self.rects[idx].rect()
+            self._move = None
+            self.boxChanged.emit(idx, int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
+            return
+        super().mouseReleaseEvent(ev)
+
+    def contextMenuEvent(self, ev):
+        item = self.itemAt(ev.pos())
+        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1
+        if idx >= 0:
+            self.select(idx)
+        self.contextRequested.emit(idx, ev.globalPos())
+
+    def _edge_at(self, item: QGraphicsRectItem, p: QPointF) -> int | None:
+        r = item.rect()
+        tol = 10 / max(0.05, self.transform().m11())
+        edge = 0
+        if abs(p.x() - r.left()) < tol:
+            edge |= 1
+        if abs(p.x() - r.right()) < tol:
+            edge |= 2
+        if abs(p.y() - r.top()) < tol:
+            edge |= 4
+        if abs(p.y() - r.bottom()) < tol:
+            edge |= 8
+        return edge or None

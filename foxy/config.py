@@ -1,0 +1,54 @@
+"""全局配置与路径。"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+APP_NAME = "Foxy-OCR"
+VERSION = "0.1.0"
+
+# 仓库根目录（本文件在 <root>/foxy/config.py）
+ROOT = Path(__file__).resolve().parent.parent
+
+# 数据目录可用环境变量覆盖，默认放在仓库 data/ 下（已 gitignore）
+DATA_DIR = Path(os.environ.get("FOXY_DATA", ROOT / "data")).resolve()
+DB_PATH = DATA_DIR / "foxy.db"
+CROP_DIR = DATA_DIR / "chars"
+CACHE_DIR = DATA_DIR / "cache"
+THUMB_DIR = DATA_DIR / "thumbs"
+
+for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR):
+    _p.mkdir(parents=True, exist_ok=True)
+
+
+def _load_keys() -> dict:
+    """依次尝试环境变量、workspace 的 ocr_keys.json、data/ocr_keys.json。"""
+    candidates = [
+        Path(os.environ.get("FOXY_KEYS", "")) if os.environ.get("FOXY_KEYS") else None,
+        ROOT.parent / "ocr_keys.json",
+        DATA_DIR / "ocr_keys.json",
+    ]
+    for c in candidates:
+        if c and c.is_file():
+            try:
+                return json.loads(c.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+    return {}
+
+
+KEYS = _load_keys()
+
+
+def qwen_cfg() -> dict:
+    q = KEYS.get("qwen") or {}
+    model = q.get("model") or ""
+    # 账户里实际可用的是 qwen3.5-ocr；qwen-vl-max 在该账户返回 model_not_found
+    if model in ("", "qwen-vl-max"):
+        model = "qwen3.5-ocr"
+    return {
+        "key": q.get("key") or os.environ.get("DASHSCOPE_API_KEY", ""),
+        "base_url": q.get("base_url") or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": model,
+    }
