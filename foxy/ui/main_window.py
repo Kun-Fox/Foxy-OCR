@@ -811,6 +811,12 @@ class MainWindow(QMainWindow):
                     if ci is not None:
                         db.add_edit(self.cur_page["id"], ci, "delete", self.chars[ci]["t"], "")
         # 行号由文本换行决定，已在上面逐字维护
+        want = new_text.replace("\n", "")
+        if "".join(c["t"] for c in new_chars) != want:
+            # 兜底：上面按 opcode 拼出来的字和文本对不上（少见但出现过），
+            # 宁可让框退化成等宽，也不能让两边脱节。
+            new_chars = self._rebuild_from_text(want, new_text)
+            self.fixups = getattr(self, "fixups", 0) + 1
         self.chars = new_chars
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
@@ -818,6 +824,31 @@ class MainWindow(QMainWindow):
         self.dirty = True
 
     # ---------------- saving ----------------
+    def _rebuild_from_text(self, plain: str, new_text: str) -> list[dict]:
+        """按纯文本重建字列表：原有框尽量沿用，多出来的字编个等宽框。"""
+        out: list[dict] = []
+        line = 0
+        k = 0
+        for i, ch in enumerate(new_text):
+            if ch == "\n":
+                line += 1
+                continue
+            if k < len(self.chars):
+                c = dict(self.chars[k])
+                if c["t"] != ch:
+                    c["st"] = "fixed"
+                    c["orig"] = c.get("orig") or c["t"]
+                    c["t"] = ch
+            else:
+                prev = out[-1] if out else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
+                w = max(6, prev["x1"] - prev["x0"])
+                c = {"t": ch, "x0": prev["x0"] + w, "x1": prev["x0"] + 2 * w,
+                     "y0": prev["y0"], "y1": prev["y1"], "line": line, "st": "ok"}
+            c["line"] = line
+            out.append(c)
+            k += 1
+        return out
+
     def save_now(self) -> None:
         if not self.cur_page:
             return
