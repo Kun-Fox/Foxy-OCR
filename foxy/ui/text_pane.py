@@ -65,6 +65,7 @@ class TextPane(QTextEdit):
         cur = QTextCursor(self.document())
         cur.setPosition(max(0, min(pos, len(self.toPlainText()))))
         self.setTextCursor(cur)
+        self.ensureCursorVisible()
         self._suppress = False
 
     def contextMenuEvent(self, ev) -> None:
