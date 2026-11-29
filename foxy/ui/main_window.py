@@ -85,6 +85,8 @@ class MainWindow(QMainWindow):
         self.dirty = False
         self.edit_mode = False
         self.history: list[tuple[str, int]] = []
+        self._undo: list[tuple[str, list[dict]]] = []
+        self._redo: list[tuple[str, list[dict]]] = []
         self._build_ui()
         geo = db.get_setting("geometry", "")
         if geo:
@@ -239,6 +241,12 @@ class MainWindow(QMainWindow):
         act_diff = QAction("对照修改", self)
         act_diff.setShortcut("Ctrl+D")
         act_diff.triggered.connect(self.show_diff)
+        act_undo = QAction("撤销", self)
+        act_undo.setShortcut(QKeySequence.Undo)
+        act_undo.triggered.connect(self.undo)
+        act_redo = QAction("重做", self)
+        act_redo.setShortcut(QKeySequence.Redo)
+        act_redo.triggered.connect(self.redo)
         act_area = QAction("框选图表", self)
         act_area.setCheckable(True)
         act_area.toggled.connect(self.toggle_area_mode)
@@ -293,6 +301,9 @@ class MainWindow(QMainWindow):
         m_page.addSeparator()
         m_page.addAction(act_next_issue)
         m_page.addAction(act_prev_issue)
+        m_page.addSeparator()
+        m_page.addAction(act_undo)
+        m_page.addAction(act_redo)
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
@@ -547,6 +558,47 @@ class MainWindow(QMainWindow):
             self.load_page(ident)
 
     # ---------------- page ----------------
+    def _snapshot(self) -> None:
+        """改动前记一份，Ctrl+Z 用。只留最近 40 步。"""
+        if not self.cur_page:
+            return
+        self._undo.append((self.cur_page["id"], [dict(c) for c in self.chars]))
+        if len(self._undo) > 40:
+            self._undo.pop(0)
+        self._redo.clear()
+
+    def undo(self) -> None:
+        if not self._undo:
+            self.status.setText("没有可以撤销的操作")
+            return
+        pid, chars = self._undo.pop()
+        if not self.cur_page or self.cur_page["id"] != pid:
+            page = db.load_page(pid)
+            if not page:
+                return
+            self.load_page(pid)
+        self._redo.append((pid, [dict(c) for c in self.chars]))
+        self.chars = [dict(c) for c in chars]
+        db.save_page(pid, chars=self.chars)
+        self.refresh_view()
+        self.status.setText("已撤销一步")
+
+    def redo(self) -> None:
+        if not self._redo:
+            self.status.setText("没有可以重做的操作")
+            return
+        pid, chars = self._redo.pop()
+        if not self.cur_page or self.cur_page["id"] != pid:
+            page = db.load_page(pid)
+            if not page:
+                return
+            self.load_page(pid)
+        self._undo.append((pid, [dict(c) for c in self.chars]))
+        self.chars = [dict(c) for c in chars]
+        db.save_page(pid, chars=self.chars)
+        self.refresh_view()
+        self.status.setText("已重做一步")
+
     def load_page(self, pid: str) -> None:
         page = db.load_page(pid)
         if not page:
@@ -624,6 +676,7 @@ class MainWindow(QMainWindow):
         old_text, positions, _ = build_text(self.chars)
         if new_text == old_text:
             return
+        self._snapshot()
         sm = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
         new_chars: list[dict] = []
         line = 0
@@ -774,6 +827,7 @@ class MainWindow(QMainWindow):
         idx = self.current_idx()
         if not (0 <= idx < len(self.chars)):
             return
+        self._snapshot()
         c = self.chars[idx]
         c["orig"] = c.get("orig") or c["t"]
         if st == "ok" and c.get("orig"):
@@ -824,6 +878,7 @@ class MainWindow(QMainWindow):
         """用字库里最相似的笔迹补全本页的“待确认”字。"""
         if not self.cur_page:
             return
+        self._snapshot()
         lib = [r for r in db.chars_with_phash() if r["phash"]]
         if not lib:
             QMessageBox.information(self, "字库为空", "字库里还没有带指纹的样本，先入库一些字再来。")
@@ -998,6 +1053,7 @@ class MainWindow(QMainWindow):
         """整页所有框一起挪一点：版面切分整体偏了时，一次就能对齐。"""
         if not self.chars or not self.cur_page:
             return
+        self._snapshot()
         for c in self.chars:
             c["x0"] = max(0, c.get("x0", 0) + dx)
             c["x1"] = max(1, c.get("x1", 1) + dx)
@@ -1111,6 +1167,7 @@ class MainWindow(QMainWindow):
         """对调两个字：只换文字，框留在原位（框记录的是“写在哪”）。"""
         if not (0 <= i < len(self.chars) and 0 <= j < len(self.chars)):
             return
+        self._snapshot()
         a, b = self.chars[i], self.chars[j]
         ta, tb = a.get("t", ""), b.get("t", "")
         a["t"], b["t"] = tb, ta
@@ -1181,6 +1238,7 @@ class MainWindow(QMainWindow):
         """手动画了一个新字框：问一句是什么字，按位置插进 chars。"""
         if not self.cur_page:
             return
+        self._snapshot()
         text, ok = QInputDialog.getText(self, "补一个字", "这里写的是什么字？（可留空占位）")
         if not ok:
             return
@@ -1206,6 +1264,7 @@ class MainWindow(QMainWindow):
         """把这一格并进前一个字（OCR 把一个字拆成两格时用）。"""
         if not (0 < idx < len(self.chars)):
             return
+        self._snapshot()
         a, b = self.chars[idx - 1], self.chars[idx]
         before = a.get("t", "") + b.get("t", "")
         a["t"] = before
@@ -1220,6 +1279,7 @@ class MainWindow(QMainWindow):
         """删掉这一格（印刷横线被误认成字时用），不留占位。"""
         if not (0 <= idx < len(self.chars)):
             return
+        self._snapshot()
         t = self.chars[idx].get("t", "")
         self.chars.pop(idx)
         db.add_edit(self.cur_page["id"], idx, "drop_box", t, "")

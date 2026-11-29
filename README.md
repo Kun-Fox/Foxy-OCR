@@ -140,6 +140,7 @@ pyinstaller --noconfirm --windowed --name FoxyOCR --add-data "foxy;foxy" main.py
 | `Ctrl+Shift+N` | 画字框（补漏字） |
 | `Ctrl+D` | 对照修改 |
 | `F3 / Shift+F3` | 跳到下一个 / 上一个待处理的字（无法确认、删除、错字保留、图表区） |
+| `Ctrl+Z / Ctrl+Y` | 撤销 / 重做最近一步（改字、标注、挪框都算；右栏里打字时是文本框自己的撤销） |
 | `Ctrl+F` | 全局检索 |
 | `Alt+← / →` | 上一页 / 下一页 |
 | `Alt+↑` | 返回上一个查看的页 |
