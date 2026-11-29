@@ -766,11 +766,12 @@ class MainWindow(QMainWindow):
         line = 0
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
-                for k in range(i1, i2):
-                    if new_text[k] == "\n":
+                for i in range(i1, i2):
+                    j = j1 + (i - i1)      # 前面有增删时，新旧下标会错开
+                    if new_text[j] == "\n":
                         line += 1
                         continue
-                    ci = position_to_char(positions, k)
+                    ci = position_to_char(positions, i)
                     if ci is not None:
                         c = dict(self.chars[ci])
                         c["line"] = line

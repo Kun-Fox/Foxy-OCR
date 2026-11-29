@@ -14,6 +14,7 @@ TESTS = [
     "test_import_dedup.py",
     "test_import_par.py",
     "test_boxes.py",
+    "test_sync.py",
     "func_test.py",
 ]
 # 需要窗口的用例（func_test/test_boxes）在无显示环境里用 offscreen
