@@ -289,6 +289,8 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["日记本 / 页"])
         self.tree.setMinimumWidth(230)
         self.tree.currentItemChanged.connect(self.on_tree_select)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.on_tree_menu)
 
         self.image = ImageView()
         self.text = TextPane()
@@ -417,6 +419,62 @@ class MainWindow(QMainWindow):
                 it.addChild(ch)
         self.tree.expandAll()
         self.tree.blockSignals(False)
+
+    def on_tree_menu(self, pos) -> None:
+        it = self.tree.itemAt(pos)
+        if not it:
+            return
+        kind, ident = it.data(0, Qt.UserRole) or (None, None)
+        if kind != "page":
+            return
+        menu = QMenu(self)
+        menu.addAction("改日期…", lambda: self.edit_page_date(ident))
+        menu.addAction("页面备注…", lambda: (self.jump_to(ident), self.edit_note()))
+        menu.addAction("切换重点日期", lambda: self._toggle_star(ident))
+        menu.addSeparator()
+        menu.addAction("删除这一页…", lambda: self.delete_page(ident))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _toggle_star(self, pid: str) -> None:
+        db.toggle_star(pid)
+        self.reload_tree()
+        if self.cur_page and self.cur_page["id"] == pid:
+            self.cur_page = db.load_page(pid)
+
+    def edit_page_date(self, pid: str) -> None:
+        page = db.load_page(pid)
+        if not page:
+            return
+        text, ok = QInputDialog.getText(self, "改日期", "写成 2023-01-29 这样（留空就清掉）：",
+                                        text=page.get("date") or "")
+        if not ok:
+            return
+        text = text.strip().replace(".", "-").replace("/", "-")
+        if text:
+            import re as _re
+            m = _re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})$", text)
+            if not m:
+                QMessageBox.warning(self, "日期格式不对", "要写成 2023-01-29 或 2023.1.29。")
+                return
+            text = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        db.save_page(pid, date=text)
+        self.reload_tree()
+        if self.cur_page and self.cur_page["id"] == pid:
+            self.cur_page = db.load_page(pid)
+
+    def delete_page(self, pid: str) -> None:
+        page = db.load_page(pid)
+        if not page:
+            return
+        if QMessageBox.question(self, "删除页面", f"删掉第 {page['page_no']} 页的文本与框？照片原件不会被删。") != QMessageBox.Yes:
+            return
+        if self.cur_page and self.cur_page["id"] == pid:
+            self.cur_page = None
+        db.delete_page(pid)
+        self.chars = []
+        self.image.clear()
+        self.text.set_page_text("")
+        self.reload_tree()
 
     def on_tree_select(self, cur, prev) -> None:
         if not cur:
