@@ -537,6 +537,7 @@ def prepare(path: str, out_path: str, text_lines: list[str]) -> dict:
     # 整段的垂直/水平偏差用重心中位数补偿；不要再做逐字吸附，
     # 倾斜与弯曲的页面上吸附会把框推到相邻行。
     center_boxes(ink, lines)
+    tilt_boxes(ink, lines)
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}
 
 
@@ -570,6 +571,34 @@ def snap_boxes(ink: np.ndarray, lines: list[dict]) -> None:
     for c, bx0, by0, bx1, by1 in boxes:
         c["x0"] = max(0, bx0 - 3); c["y0"] = max(0, by0 - 3)
         c["x1"] = min(ink.shape[1], bx1 + 3); c["y1"] = min(ink.shape[0], by1 + 3)
+
+
+def tilt_boxes(ink: np.ndarray, lines: list[dict], pad: int = 22) -> None:
+    """页面拍歪时，字框随着 x 往右逐渐偏高/偏低：估出这条斜线，按 x 做纵向错切。"""
+    xs, dys = [], []
+    for ln in lines:
+        for c in ln["chars"]:
+            y0 = max(0, c["y0"] - pad); y1 = min(ink.shape[0], c["y1"] + pad)
+            x0 = max(0, c["x0"] - pad); x1 = min(ink.shape[1], c["x1"] + pad)
+            seg = ink[y0:y1, x0:x1]
+            if seg.sum() < 20:
+                continue
+            ys, _ = np.nonzero(seg)
+            xs.append((c["x0"] + c["x1"]) / 2)
+            dys.append((y0 + float(ys.mean())) - (c["y0"] + c["y1"]) / 2)
+    if len(xs) < 12:
+        return
+    x = np.array(xs); d = np.array(dys)
+    b, a = np.polyfit(x, d, 1)
+    if abs(b) < 0.004:          # 基本不斜，别动
+        return
+    xm = float(x.mean())
+    for ln in lines:
+        for c in ln["chars"]:
+            cx = (c["x0"] + c["x1"]) / 2
+            dy = int(round(a + b * cx))
+            dy -= int(round(a + b * xm))      # 只做错切，整体高度不变
+            c["x0"] += 0; c["y0"] += dy; c["y1"] += dy
 
 
 def center_boxes(ink: np.ndarray, lines: list[dict], pad: int = 26) -> None:
