@@ -262,6 +262,8 @@ class MainWindow(QMainWindow):
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
         act_del = QAction("删掉这个框", self)
         act_del.setShortcut("Del")
+        # 只在图片区生效：焦点在右边文本框时，Del 应该老实删字，不能偷偷删框
+        act_del.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         act_del.triggered.connect(self.del_key)
         act_markdel = QAction("标记删除", self)
         act_markdel.setShortcut("Shift+Del")
@@ -2442,6 +2444,10 @@ class MainWindow(QMainWindow):
 
     def del_key(self) -> None:
         if self._boxes_locked_hint():
+            return
+        if self.text.hasFocus():
+            # 焦点在右边文本框时，Del 交给 QTextEdit 删字；这里绝不能顺手把框也删了
+            self.status.setText("Del 在文本框里是删字；要删框请先点一下左边的框")
             return
         """Del：编辑截取里删掉所有选中的框，平时只删当前框——都不动右边文字。"""
         if self.image.multi_mode and self.image.multi_indices():
