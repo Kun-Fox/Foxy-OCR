@@ -745,6 +745,21 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
         n = len(txt)
         mapped = None
         pair = None
+        exact = None
+        if ref_chars and len(ref_chars) == len(text_lines):
+            rc = ref_chars[j].get("chars") or []
+            # 这一行 Azure 的字数和识别字数一样多：不用猜，直接一张一张对上去
+            if n and len(rc) == n:
+                exact = [c[1] for c in rc]
+        if exact:
+            lines.append({
+                "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
+                "chars": [{"t": txt[i],
+                           "x0": int(exact[i][0]), "x1": int(exact[i][2]),
+                           "y0": int(exact[i][1]), "y1": int(exact[i][3])}
+                          for i in range(n)],
+            })
+            continue
         if ref_chars and len(ref_chars) == len(text_lines):
             if ref_full:
                 mapped = align_chars(ref_chars[j]["chars"], txt)
