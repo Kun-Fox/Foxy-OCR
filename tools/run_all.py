@@ -8,6 +8,7 @@ HERE = Path(__file__).resolve().parent
 TESTS = [
     "test_text_edit_boxes.py",
     "test_cache.py",
+    "test_menu_groups.py",
     "test_del_focus.py",
     "test_similar.py",
     "test_issues.py",
