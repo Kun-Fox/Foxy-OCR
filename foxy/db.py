@@ -106,6 +106,10 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE pages ADD COLUMN star INTEGER DEFAULT 0")
             if "src" not in cols:
                 _conn.execute("ALTER TABLE pages ADD COLUMN src TEXT DEFAULT ''")
+            if "text_locked" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN text_locked INTEGER DEFAULT 0")
+            if "boxes_locked" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN boxes_locked INTEGER DEFAULT 0")
             _conn.commit()
         return _conn
 
@@ -347,3 +351,11 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str) -> None:
     x("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       (key, value))
+
+def set_page_lock(pid: str, which: str, on: bool) -> None:
+    """which: "text" 或 "boxes"。确定过的东西就别再被顺手改掉了。"""
+    if which not in ("text", "boxes"):
+        raise ValueError(which)
+    col = "text_locked" if which == "text" else "boxes_locked"
+    x(f"UPDATE pages SET {col}=?, updated_at=? WHERE id=?",
+      (1 if on else 0, now(), pid))

@@ -11,6 +11,7 @@ TESTS = [
     "test_azfit.py",
     "test_align.py",
     "test_en.py",
+    "test_locks.py",
     "test_rotate.py",
     "test_rebox.py",
     "test_export.py",
