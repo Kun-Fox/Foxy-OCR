@@ -21,7 +21,7 @@ from foxy import db, pipeline  # noqa: E402
 from foxy.export import write_docx, write_markdown  # noqa: E402
 from foxy.ui.main_window import MainWindow  # noqa: E402
 
-SRC = r"D:\小说\日记\18\18001.png"
+SRC = r"D:\小说\日记\18\18001n.png"
 
 db.set_setting("welcomed", "1")   # 别让首次引导的模态框挡住脚本
 w = MainWindow()

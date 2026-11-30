@@ -51,9 +51,9 @@ def import_step():
     db = importlib.import_module("foxy.db")
     pipeline = importlib.import_module("foxy.pipeline")
     b = db.add_book("验收本")
-    src = Path(r"D:\小说\日记\18\18001.png")
+    src = Path(r"D:\小说\日记\18\18001n.png")
     if not src.exists():
-        return False, "找不到测试照片 D:\\小说\\日记\\18\\18001.png"
+        return False, "找不到测试照片 D:\\小说\\日记\\18\\18001n.png"
     pid = pipeline.import_one(b, str(src), 1)
     p = db.load_page(pid)
     if not p or not p["chars"]:

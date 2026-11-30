@@ -146,7 +146,8 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
             if c.get("en"):
                 item["en"] = True
             chars.append(item)
-    lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
+    lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"],
+              "text": "".join(c["t"] for c in ln["chars"])}
              for ln in page["lines"]]
     db.save_page(pid, lines=lines, chars=chars, engine=engine, date=date)
     warn = page.get("warn")
@@ -168,35 +169,70 @@ def redo_ocr(pid: str, progress=None) -> None:
     save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
 
 
+def _split_text_by_widths(text: str, widths: list[float]) -> list[str]:
+    """把一整段文字按各行宽度比例切开，用来给只有文字、没有行结构的页重新配行。
+
+    只影响框落在哪，不增删一个字——文字是准的，框来迁就文字。
+    """
+    total = sum(widths) or 1.0
+    n = len(text)
+    counts = [max(1, int(round(n * w / total))) for w in widths]
+    while sum(counts) > n:
+        i = counts.index(max(counts))
+        if counts[i] <= 1:
+            break
+        counts[i] -= 1
+    while sum(counts) < n:
+        i = counts.index(max(counts))
+        counts[i] += 1
+    out, pos = [], 0
+    for c in counts:
+        out.append(text[pos:pos + c])
+        pos += c
+    if pos < n and out:
+        out[-1] += text[pos:]
+    return out
+
+
 def relayout(pid: str, text_lines: list[str] | None = None) -> None:
-    """图片转正之后重新切一遍字框（不重新 OCR），让框跟着新的方向走。"""
+    """按现有文字重排字框，绝不改字。"""
     page = db.load_page(pid)
     if not page:
         return
     img = layout.imread_gray(str(page_image_path(pid)))
-    # 文字没变，行框就别重猜：直接沿用这一页已经存好的行矩形，
-    # 只在该行范围内重新切字。否则一旦没有 Azure 行框兜底，
-    # 均分出来的「行带」会两行高，字框就变成一根根竖条。
     stored = page.get("lines") or []
-    lines = text_lines if text_lines is not None else [ln.get("text", "") for ln in stored]
+    if text_lines is not None:
+        lines = [t for t in text_lines if t]
+    else:
+        lines = [ln.get("text", "") for ln in stored]
+        if not any(lines):
+            # 老数据里行只存了坐标，文字得从字框拼回来
+            buf: dict[int, list[str]] = {}
+            for c in page.get("chars") or []:
+                buf.setdefault(int(c.get("line", 0)), []).append(c.get("t", ""))
+            if stored:
+                lines = ["".join(buf.get(i, [])) for i in range(len(stored))]
+            else:
+                lines = ["".join(v for _, v in sorted(buf.items()))]
+        lines = [t for t in lines if t]
+    if not lines:
+        return
+    whole = "".join(lines)
     ref_boxes = None
-    # 先问本地检测模型要行框：它给的是贴着字的真行框。
-    # 存着的 lines 有可能已经被旧的均分逻辑弄歪了，不能无条件信。
+    # 有检测模型时行框以检测为准，再把整段文字按行宽比例分回去。
+    # 这样即使这一页原来的行结构被弄坏了，也只靠文字就能重建，不用再 OCR。
     if db.get_setting("det_boxes", "1") == "1":
         raw = det.line_boxes(str(page_image_path(pid)))
         if raw:
-            boxes_cl = det.cluster_lines(raw)
-            mine = [t for t in lines if t]
-            if len(boxes_cl) == len(mine):
-                ref_boxes = [(b[0], b[1], b[2], b[3]) for b in boxes_cl]
-                lines = mine
+            boxes_cl = sorted(det.cluster_lines(raw), key=lambda b: b[1])
+            if boxes_cl:
+                widths = [max(1, b[2] - b[0]) for b in boxes_cl]
+                lines = _split_text_by_widths(whole, widths)
+                ref_boxes = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in boxes_cl]
     if ref_boxes is None:
         ref_boxes = [(int(ln["x0"]), int(ln["y0"]), int(ln["x1"]), int(ln["y1"])) for ln in stored]
-        if len(ref_boxes) != len(lines) or not any(lines):
+        if len(ref_boxes) != len(lines):
             ref_boxes = None
-            lines = [ln for ln in lines if ln]
-            if not lines:
-                return
     page_new = layout.split_page(img, str(page_image_path(pid)), True, lines,
                                  ref_boxes=ref_boxes)
     save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")

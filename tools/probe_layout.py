@@ -8,7 +8,7 @@ import cv2  # noqa: E402
 
 from foxy import layout, ocr  # noqa: E402
 
-p = sys.argv[1] if len(sys.argv) > 1 else r"D:\小说\日记\18\18001.png"
+p = sys.argv[1] if len(sys.argv) > 1 else r"D:\小说\日记\18\18001n.png"
 out = Path(__file__).resolve().parent.parent / "data" / "probe_18001.jpg"
 lines = ocr.transcribe(p)
 print(f"OCR 行数: {len(lines)}")

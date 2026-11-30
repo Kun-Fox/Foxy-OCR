@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from foxy import db, pipeline, textbuild  # noqa: E402
 
 REF = Path(r"D:\小说\日记\ocr\18001.txt")
-SRC = Path(r"D:\小说\日记\18\18001.png")
+SRC = Path(r"D:\小说\日记\18\18001n.png")
 
 
 def norm(s: str) -> str:
