@@ -52,16 +52,23 @@ app.processEvents()
 w.save_now()
 print("3 改字 OK", any(c.get("st") == "fixed" for c in w.chars))
 
-# 4. 标一个无法确认
-w.image.select(3)
-w.mark_status("unknown")
-w.save_now()
-print("4 待确认 OK", sum(1 for c in w.chars if c.get("st") == "unknown"))
-
-# 5. 确认本页
+# 4. 确认本页（先确认，再标待确认，否则会弹「还有 N 个字没确认」的确认框卡住脚本）
 w.confirm_page()
 page = db.load_page(pid)
-print("5 确认 OK", page["status"])
+print("4 确认 OK", page["status"])
+
+# 5. 标一个无法确认（这一步会弹确认框，用定时器自动点掉）
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox
+def _ok():
+    for wdg in QApplication.topLevelWidgets():
+        if isinstance(wdg, QMessageBox) and wdg.isVisible():
+            wdg.accept()
+w.image.select(3)
+QTimer.singleShot(300, _ok)
+w.mark_status("unknown")
+w.save_now()
+print("5 待确认 OK", sum(1 for c in w.chars if c.get("st") == "unknown"))
 
 # 6. 导出
 md = TMP / "out.md"

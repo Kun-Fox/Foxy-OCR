@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self._pend_timer.timeout.connect(self.refresh_pending)
         self.reload_tree()
         self._restore_last_page()
+        QTimer.singleShot(0, self.check_missing_cache)
 
     def open_data_dir(self) -> None:
         from PySide6.QtCore import QUrl
@@ -184,6 +185,35 @@ class MainWindow(QMainWindow):
                 self.load_page(pid)
             except Exception:  # noqa: BLE001
                 pass
+
+    def check_missing_cache(self) -> int:
+        """启动时看一眼渲染图是否齐全——被谁清过就提示，并给一键修复入口。"""
+        books = db.books()
+        if not books:
+            return 0
+        missing = pipeline.missing_cache(books[0]["id"])
+        if missing:
+            self.status.setText(f"有 {len(missing)} 页的渲染图丢了：页面 → 修复缺失的页面图")
+        return len(missing)
+
+    def repair_cache(self) -> None:
+        books = db.books()
+        if not books:
+            return
+        missing = pipeline.missing_cache(books[0]["id"])
+        if not missing:
+            QMessageBox.information(self, "不用修", "这一本的渲染图都在。")
+            return
+        ok = 0
+        for p in missing:
+            if pipeline.rebuild_cache(p["id"]):
+                ok += 1
+        QMessageBox.information(self, "修好了",
+                                f"{ok}/{len(missing)} 页已从原始照片重新渲染。\n"
+                                "字框和文字没有动。")
+        self.reload_tree()
+        if self.cur_page:
+            self.load_page(self.cur_page["id"])
 
     def closeEvent(self, ev):
         try:
@@ -244,6 +274,9 @@ class MainWindow(QMainWindow):
         act_rebox.setToolTip("只重算字框位置，不动右边文字")
         act_rebox.setToolTip("只按现有文字重排字框，不调用 OCR")
         act_rebox.triggered.connect(self.redo_boxes_only)
+        act_repair = QAction("修复缺失的页面图…", self)
+        act_repair.setToolTip("缓存图被清掉时，从原始照片重新渲染（字框和文字都不动）")
+        act_repair.triggered.connect(self.repair_cache)
         act_charmodel = QAction("用字框模型重排…", self)
         act_charmodel.setToolTip("选一个自己训练的 YOLO 字框模型，用它重排本页字框（文字不动）")
         act_charmodel.triggered.connect(self.pick_char_model)
@@ -503,6 +536,7 @@ class MainWindow(QMainWindow):
         m_page.addAction(act_rebox)
         m_page.addAction(act_redo_book)
         m_page.addAction(act_charmodel)
+        m_page.addAction(act_repair)
         m_page.addAction(act_az)
         m_page.addSeparator()
         m_page.addAction(act_confirm)
