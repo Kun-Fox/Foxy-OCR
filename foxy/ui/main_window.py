@@ -4,6 +4,7 @@ from __future__ import annotations
 import bisect
 import difflib
 import json
+import time
 import re
 
 import cv2
@@ -890,92 +891,132 @@ class MainWindow(QMainWindow):
 
     # ---------------- text/char sync ----------------
     def apply_text_edit(self) -> None:
-        """把右侧改过的文本同步回 chars（保持字↔框）。"""
+        """把右侧改过的文本同步回 chars。
+
+        铁律：只动「改动到的那几个字」，其余字的框一个像素都不许动。
+        以前这里有个「对不上就整页重排」的兜底，把用户手调的框全抹了——
+        现在没有兜底，宁可少改几个字，也不动框。
+        """
         new_text = self.text.toPlainText()
-        old_text, positions, _ = build_text(self.chars)
+        old_text, _positions, _starts = build_text(self.chars)
         if new_text == old_text:
             return
         self._snapshot()
-        # 记住第一个框的位置，用来给「新字」找地方，别掉到页面左上角
-        self._seed_box = dict(self.chars[0]) if self.chars else getattr(self, "_seed_box", None)
-        sm = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
-        new_chars: list[dict] = []
+        self._save_box_sidecar("pre-text-edit")
+
+        old_chars = [dict(c) for c in self.chars]
+        old_flat = "".join(c["t"] for c in old_chars)
+        new_flat = new_text.replace("\n", "")
+
+        # 新文本里每个字属于第几行
+        lines: list[int] = []
         line = 0
+        for ch in new_text:
+            if ch == "\n":
+                line += 1
+                continue
+            lines.append(line)
+
+        widths = sorted(c["x1"] - c["x0"] for c in old_chars if c["x1"] - c["x0"] > 1)
+        median_w = widths[len(widths) // 2] if widths else 60
+
+        out: list[dict] = []
+
+        def fresh_box(after: dict | None, before: dict | None) -> dict:
+            w = median_w
+            if after is not None:
+                x0 = after["x1"]
+                y0, y1 = after["y0"], after["y1"]
+            elif before is not None:
+                x0 = max(0, before["x0"] - w)
+                y0, y1 = before["y0"], before["y1"]
+            else:
+                x0, y0, y1 = 0, 0, 80
+            return {"x0": x0, "x1": x0 + w, "y0": y0, "y1": y1}
+
+        sm = difflib.SequenceMatcher(None, old_flat, new_flat, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
-                for i in range(i1, i2):
-                    j = j1 + (i - i1)      # 前面有增删时，新旧下标会错开
-                    if new_text[j] == "\n":
-                        line += 1
-                        continue
-                    ci = position_to_char(positions, i)
-                    if ci is not None:
-                        c = dict(self.chars[ci])
-                        c["line"] = line
-                        new_chars.append(c)
-            elif tag == "replace":
-                for off in range(max(i2 - i1, j2 - j1)):
-                    old_k, new_k = i1 + off, j1 + off
-                    if new_k < j2 and new_text[new_k] == "\n":
-                        line += 1
-                        continue
-                    if old_k >= i2 or new_k >= j2:
-                        continue
-                    ci = position_to_char(positions, old_k)
-                    if ci is None:
-                        continue
-                    c = dict(self.chars[ci])
-                    nt = new_text[new_k]
-                    if nt != c["t"]:
-                        c["st"] = "fixed"
-                        c["orig"] = c.get("orig") or c["t"]
-                        db.add_edit(self.cur_page["id"], ci, "fix", c["t"], nt)
-                        if self.act_autolib.isChecked():
-                            self._auto_lib(ci, nt)
-                    c["t"] = nt
-                    c["line"] = line
-                    new_chars.append(c)
-            elif tag == "insert":
-                for k in range(j1, j2):
-                    ch = new_text[k]
-                    if ch == "\n":
-                        line += 1
-                        continue
-                    prev = new_chars[-1] if new_chars else None
-                    box = dict(prev) if prev else self._fallback_box()
-                    w = max(6, box["x1"] - box["x0"])
-                    x0 = box["x1"] if prev else box["x0"]
-                    nc = {"t": ch, "x0": x0, "x1": x0 + w,
-                          "y0": box["y0"], "y1": box["y1"], "line": line, "st": "ok"}
-                    db.add_edit(self.cur_page["id"], -1, "insert", "", ch)
-                    new_chars.append(nc)
-            elif tag == "delete":
                 for k in range(i1, i2):
-                    ci = position_to_char(positions, k)
-                    if ci is not None:
-                        db.add_edit(self.cur_page["id"], ci, "delete", self.chars[ci]["t"], "")
-        # 行号由文本换行决定，已在上面逐字维护
-        want = new_text.replace("\n", "")
-        if "".join(c["t"] for c in new_chars) != want:
-            # 兜底：上面按 opcode 拼出来的字和文本对不上（少见但出现过）。
-            # 这一步会动到字框，先整库备份，再重建；事后在状态栏说清楚。
-            try:
-                db.backup_db("pre-rebuild")
-            except Exception:  # noqa: BLE001
-                pass
-            new_chars = self._rebuild_from_text(want, new_text)
-            self.fixups = getattr(self, "fixups", 0) + 1
-            log = getattr(self, "fixup_log", None)
-            if log is None:
-                log = self.fixup_log = []
-            log.append((old_text, new_text, sm.get_opcodes(),
-                        len(self.chars), [c["t"] for c in self.chars]))
-            del log[:-20]      # 只留最近 20 条，别在长会话里越攒越多
-        self.chars = new_chars
+                    c = old_chars[k]
+                    c["line"] = lines[j1 + (k - i1)]
+                    out.append(c)
+                continue
+            if tag == "replace":
+                n_old, n_new = i2 - i1, j2 - j1
+                for off in range(max(n_old, n_new)):
+                    if off < n_old:
+                        c = old_chars[i1 + off]           # 沿用原来的框
+                        if off < n_new:
+                            nt = new_flat[j1 + off]
+                            if nt != c["t"]:
+                                c["st"] = "fixed"
+                                c["orig"] = c.get("orig") or c["t"]
+                                db.add_edit(self.cur_page["id"], i1 + off, "fix", c["t"], nt)
+                                if self.act_autolib.isChecked():
+                                    self._auto_lib(i1 + off, nt)
+                            c["t"] = nt
+                            c["line"] = lines[j1 + off]
+                            out.append(c)
+                        else:
+                            db.add_edit(self.cur_page["id"], i1 + off, "delete", c["t"], "")
+                    else:
+                        prev = out[-1] if out else None
+                        nxt = old_chars[i2] if i2 < len(old_chars) else None
+                        box = fresh_box(prev, nxt)
+                        nc = dict(box)
+                        nc.update({"t": new_flat[j1 + off], "line": lines[j1 + off], "st": "ok"})
+                        db.add_edit(self.cur_page["id"], -1, "insert", "", nc["t"])
+                        out.append(nc)
+                continue
+            if tag == "insert":
+                for off in range(j1, j2):
+                    prev = out[-1] if out else None
+                    nxt = old_chars[i1] if i1 < len(old_chars) else None
+                    box = fresh_box(prev, nxt)
+                    nc = dict(box)
+                    nc.update({"t": new_flat[off], "line": lines[off], "st": "ok"})
+                    db.add_edit(self.cur_page["id"], -1, "insert", "", nc["t"])
+                    out.append(nc)
+                continue
+            if tag == "delete":
+                for k in range(i1, i2):
+                    db.add_edit(self.cur_page["id"], k, "delete", old_chars[k]["t"], "")
+                continue
+
+        got = "".join(c["t"] for c in out)
+        if got != new_flat:
+            # 映射没对上时，一个框都不动，只提示：宁可留着旧框，也不重排。
+            self.status.setText("文本和字框没对上，这一处先没落库（框保持原样）")
+            self.chars = old_chars
+            text, positions, self.line_starts = build_text(self.chars)
+            self.cur_positions = positions
+            self.image.set_chars(self.chars)
+            return
+
+        self.chars = out
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         self.image.set_chars(self.chars)
         self.dirty = True
+
+    def _save_box_sidecar(self, tag: str) -> None:
+        """改文本前，把这一页的框另存一份 JSON；撤销失效时还能手动捞回来。"""
+        pid = (self.cur_page or {}).get("id")
+        if not pid or not self.chars:
+            return
+        try:
+            from ..config import DATA_DIR
+            d = DATA_DIR / "boxsnap" / pid
+            d.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            (d / f"{stamp}-{tag}.json").write_text(
+                json.dumps(self.chars, ensure_ascii=False), encoding="utf-8")
+            olds = sorted(d.glob("*.json"))
+            for f in olds[:-60]:
+                f.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------- saving ----------------
     def _rebuild_from_text(self, plain: str, new_text: str) -> list[dict]:
