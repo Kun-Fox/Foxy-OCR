@@ -351,6 +351,10 @@ class MainWindow(QMainWindow):
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
         m_page.addSeparator()
+        act_resync = QAction("按字框重建文本", self)
+        act_resync.setToolTip("以左侧框为准重排右侧文字：空框补占位符 ▢，多出来的字丢掉")
+        act_resync.triggered.connect(self.rebuild_text_from_boxes)
+        m_page.addAction(act_resync)
         m_nudge = m_page.addMenu("整页框微调（1 像素）")
         for label, dx, dy, key in (
             ("上移", 0, -1, "Ctrl+Alt+Up"),
@@ -398,6 +402,28 @@ class MainWindow(QMainWindow):
         act_stats = QAction("进度总览…", self)
         act_stats.triggered.connect(self.show_stats)
         m_view.addAction(act_stats)
+        m_view.addSeparator()
+
+        def rot(d):
+            def go():
+                a = self.image.rotate_by(d)
+                self.status.setText(f"视图旋转 {a:+.1f}°（还没保存到图上）")
+            return go
+
+        act_rot_l = QAction("逆时针转 0.5°", self)
+        act_rot_l.setShortcut("Ctrl+[")
+        act_rot_l.triggered.connect(rot(-0.5))
+        act_rot_r = QAction("顺时针转 0.5°", self)
+        act_rot_r.setShortcut("Ctrl+]")
+        act_rot_r.triggered.connect(rot(0.5))
+        act_level = QAction("以此角度校准水平（写回图片）", self)
+        act_level.setShortcut("Ctrl+Shift+R")
+        act_level.triggered.connect(self.level_page)
+        act_fit = QAction("重置缩放与旋转", self)
+        act_fit.setShortcut("Ctrl+0")
+        act_fit.triggered.connect(lambda: (self.image.fit_width(), self.status.setText("视图已复位")))
+        for a in (act_rot_l, act_rot_r, act_level, act_fit):
+            m_view.addAction(a)
 
         m_help = mb.addMenu("帮助")
         m_help.addAction(act_help)
@@ -1418,6 +1444,73 @@ class MainWindow(QMainWindow):
         self.refresh_view(self.current_idx(), True)
         self.status.setText(f"整页框已移动（{dx:+d}, {dy:+d}）")
 
+    def level_page(self) -> None:
+        """把视图当前角度写回图片，框一起转——之后裁图和导出才是正的。"""
+        if not self.cur_page:
+            return
+        a = self.image.angle()
+        if abs(a) < 0.05:
+            self.status.setText("视图没转，不用校准")
+            return
+        self._snapshot()
+        # Qt 的正角是顺时针，cv2 的正角是逆时针，这里要取反
+        pipeline.rotate_page(self.cur_page["id"], -a)
+        self.load_page(self.cur_page["id"])
+        self.status.setText(f"已把 {a:+.1f}° 写回图片，字框也跟着转过来了")
+
+    def edit_char_at(self, idx: int) -> None:
+        """右键框 → 直接打字改这个字，比先去右边改再回来对框快得多。"""
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        old = c.get("t", "")
+        text, ok = QInputDialog.getText(self, "改这个字", f"图里这个字是什么？（当前：{old or '空'}）", text=old)
+        if not ok:
+            return
+        text = text.strip()[:1] or "▢"
+        self._snapshot()
+        if text != old:
+            c["orig"] = c.get("orig") or old
+            c["st"] = "fixed"
+            db.add_edit(self.cur_page["id"], idx, "fix", old, text)
+        c["t"] = text
+        self._resync_text()
+        self.dirty = True
+        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+        self.refresh_view(idx, True)
+        self.status.setText(f"第 {idx + 1} 字改成「{text}」")
+
+    def rebuild_text_from_boxes(self) -> None:
+        """以框为准重排文字：空框补 ▢，图上没有的字丢掉。"""
+        if not self.cur_page:
+            return
+        self._snapshot()
+        n = 0
+        for c in self.chars:
+            if c.get("st") == "figure":
+                continue
+            if not (c.get("t") or "").strip():
+                c["t"] = "▢"
+                c["st"] = "unknown" if c.get("st", "ok") == "ok" else c.get("st")
+                n += 1
+        self._resync_text()
+        self.dirty = True
+        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+        self.refresh_view(self.current_idx(), True)
+        self.status.setText(f"已按框重建文本" + (f"，补了 {n} 个占位符" if n else ""))
+
+    def _resync_text(self) -> None:
+        """不改字框，只把右栏文字换成字框拼出来的结果。"""
+        text, positions, _ = build_text(self.chars)
+        self.cur_positions = positions
+        cur = self.text.textCursor().position()
+        self.text.blockSignals(True)
+        self.text.setPlainText(text)
+        self.text.blockSignals(False)
+        tc = self.text.textCursor()
+        tc.setPosition(min(cur, len(text)))
+        self.text.setTextCursor(tc)
+
     def edit_note(self) -> None:
         if not self.cur_page:
             return
@@ -1494,6 +1587,8 @@ class MainWindow(QMainWindow):
             return
         m = QMenu(self)
         if 0 <= idx < len(self.chars):
+            m.addAction("改这个字…", lambda: self.edit_char_at(idx))
+            m.addSeparator()
             m.addAction("入库此字（Ctrl+L）", self.save_current_char)
             m.addAction("检索此字", lambda: (self.lib_search.setText(self.chars[idx]["t"]), self.search_lib()))
             m.addAction("找相似字形（Ctrl+Shift+L）", self.search_similar)
