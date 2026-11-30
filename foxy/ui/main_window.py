@@ -12,12 +12,12 @@ import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
-from PySide6.QtGui import QAction, QIcon, QPixmap, QKeySequence, QColor, QFont
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QComboBox, QMenu, QApplication,
-    QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem,
+    QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QToolButton, QComboBox, QMenu, QApplication,
+    QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QStyle,
 )
 
 from .. import db, issues, layout, ocr, pipeline, similar
@@ -93,6 +93,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
         avail = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1280, int(avail.width() * 0.96)), min(820, int(avail.height() * 0.94)))
+        self._icons: dict = {}
         self.chars: list[dict] = []
         self.orphans: list[dict] = []   # 删掉字以后留下的空框（只画，不参与文字）
         self.lines: list[dict] = []
@@ -225,6 +226,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         tb = QToolBar("主")
         tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
         act_book = QAction("新建日记本", self)
         act_book.triggered.connect(self.new_book)
@@ -336,128 +338,68 @@ class MainWindow(QMainWindow):
         act_help.setShortcut("F1")
         act_help.triggered.connect(self.show_help)
 
-        mb = self.menuBar()
-        m_file = mb.addMenu("文件")
-        for a in (act_book, act_import, act_folder, act_save):
-            m_file.addAction(a)
-        m_file.addSeparator()
-        for a in (act_export, act_docx):
-            m_file.addAction(a)
-        m_file.addSeparator()
-        act_open_data = QAction("打开数据目录", self)
-        act_open_data.triggered.connect(self.open_data_dir)
-        m_file.addAction(act_open_data)
-        act_backup = QAction("备份数据（zip）…", self)
-        act_backup.triggered.connect(self.backup_data)
-        m_file.addAction(act_backup)
-        act_quit = QAction("退出", self)
-        act_quit.triggered.connect(self.close)
-        m_file.addAction(act_quit)
-
-        m_page = mb.addMenu("页面")
-        m_page.addAction(act_redo)
-        m_page.addAction(act_rebox)
-        m_page.addAction(act_charmodel)
-        for a in (act_confirm, act_redo, act_note, act_lock, act_edit, act_addbox):
-            m_page.addAction(a)
+        # ---------- 动作定义（集中在这里，菜单和工具栏都只引用） ----------
         act_auto_next = QAction("确认后自动翻到下一张未确认", self)
         act_auto_next.setCheckable(True)
         act_auto_next.setChecked(db.get_setting("auto_next", "1") == "1")
         act_auto_next.toggled.connect(lambda on: db.set_setting("auto_next", "1" if on else "0"))
-        m_page.addAction(act_auto_next)
-        m_page.addSeparator()
-        m_page.addAction(self.act_lock_text)
-        m_page.addAction(self.act_lock_boxes)
 
         act_az = QAction("用 Azure 行框校正版面", self)
         act_az.setCheckable(True)
         act_az.setChecked(db.get_setting("azure_boxes", "1") == "1")
         act_az.setToolTip("重跑 OCR 时额外取一次行框，字框才会贴住行；没配 Azure 密钥时无效")
         act_az.toggled.connect(lambda on: db.set_setting("azure_boxes", "1" if on else "0"))
-        m_page.addAction(act_az)
+
         act_next_issue = QAction("下一个待处理字", self)
         act_next_issue.setShortcut("F3")
         act_next_issue.triggered.connect(lambda: self.next_issue(1))
         act_prev_issue = QAction("上一个待处理字", self)
         act_prev_issue.setShortcut("Shift+F3")
         act_prev_issue.triggered.connect(lambda: self.next_issue(-1))
-        m_page.addSeparator()
-        m_page.addAction(act_next_issue)
-        m_page.addAction(act_prev_issue)
-        m_page.addSeparator()
-        m_page.addAction(act_undo)
-        m_page.addAction(act_again)
+
         act_redo_book = QAction("重跑整本 OCR…", self)
         act_redo_book.triggered.connect(self.redo_book)
-        m_page.addAction(act_redo_book)
-        m_page.addSeparator()
         act_clear_orphans = QAction("清掉本页空框（删字留下的）", self)
         act_clear_orphans.triggered.connect(self.clear_orphans)
-        m_page.addAction(act_clear_orphans)
-        m_nudge = m_page.addMenu("整页框微调（1 像素）")
-        for label, dx, dy, key in (
-            ("上移", 0, -1, "Ctrl+Alt+Up"),
-            ("下移", 0, 1, "Ctrl+Alt+Down"),
-            ("左移", -1, 0, "Ctrl+Alt+Left"),
-            ("右移", 1, 0, "Ctrl+Alt+Right"),
-        ):
-            a = QAction(label, self)
-            a.setShortcut(QKeySequence(key))
-            a.triggered.connect(lambda _=False, dx=dx, dy=dy: self.nudge_boxes(dx, dy))
-            m_nudge.addAction(a)
 
-        m_lib = mb.addMenu("字库")
         act_libwin = QAction("字库窗口…", self)
         act_libwin.setShortcut("Ctrl+Shift+K")
         act_libwin.triggered.connect(self.show_library_window)
-        m_lib.addAction(act_libwin)
-        m_lib.addSeparator()
-        for a in (act_sim, self.act_autolib):
-            m_lib.addAction(a)
+
         self.act_lib_confirm = QAction("确认本页时整页入库", self)
         self.act_lib_confirm.setCheckable(True)
         self.act_lib_confirm.setChecked(db.get_setting("lib_on_confirm", "0") == "1")
         self.act_lib_confirm.toggled.connect(
             lambda on: db.set_setting("lib_on_confirm", "1" if on else "0")
         )
-        m_lib.addAction(self.act_lib_confirm)
+        act_lib_confirm_action = QAction("入库这个字（确认）…", self)
+        act_lib_confirm_action.setShortcut("Ctrl+L")
+        act_lib_confirm_action.triggered.connect(self._lib_confirm_current)
+
         act_fill = QAction("字库补全本页", self)
         act_fill.triggered.connect(self.auto_fill_from_lib)
-        m_lib.addAction(act_fill)
         act_fill_book = QAction("整本补全待确认字…", self)
         act_fill_book.triggered.connect(self.match_unknown_book)
-        m_lib.addAction(act_fill_book)
         act_sim_img = QAction("以图搜字…", self)
         act_sim_img.setShortcut(QKeySequence("Ctrl+Shift+I"))
         act_sim_img.triggered.connect(self.search_by_image)
-        m_lib.addAction(act_sim_img)
-        m_lib.addAction(act_find)
+
         self.act_merge = QAction("导出时合并成段落", self, checkable=True)
         self.act_merge.setChecked(db.get_setting("export_merge", "1") == "1")
         self.act_merge.toggled.connect(lambda on: db.set_setting("export_merge", "1" if on else "0"))
-        m_file.addAction(self.act_merge)
 
-        m_view = mb.addMenu("视图")
         self.act_multi = QAction("编辑截取（多选）", self)
         self.act_multi.setCheckable(True)
         self.act_multi.setShortcut("Ctrl+E")
         self.act_multi.toggled.connect(self.toggle_multi_mode)
-        m_view.addAction(self.act_multi)
-        m_page.addAction(self.act_multi)
         self.act_split = QAction("按数字切分选中的框…", self)
         self.act_split.setShortcut("Ctrl+Shift+N")
         self.act_split.triggered.connect(self.split_multi)
-        m_view.addAction(self.act_split)
-        m_view.addSeparator()
-        for a in (act_boxes, act_prev, act_next, act_back, act_diff):
-            m_view.addAction(a)
+
         act_issues = QAction("问题清单…", self)
         act_issues.triggered.connect(self.show_issues)
-        m_view.addAction(act_issues)
         act_stats = QAction("进度总览…", self)
         act_stats.triggered.connect(self.show_stats)
-        m_view.addAction(act_stats)
-        m_view.addSeparator()
 
         def rot(d):
             def go():
@@ -477,27 +419,205 @@ class MainWindow(QMainWindow):
         act_fit = QAction("重置缩放与旋转", self)
         act_fit.setShortcut("Ctrl+0")
         act_fit.triggered.connect(lambda: (self.image.fit_width(), self.status.setText("视图已复位")))
-        for a in (act_rot_l, act_rot_r, act_level, act_fit):
-            m_view.addAction(a)
 
-        m_help = mb.addMenu("帮助")
-        m_help.addAction(act_help)
         act_about = QAction("关于", self)
         act_about.triggered.connect(self.show_about)
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self.close)
+
+        act_open_data = QAction("打开数据目录", self)
+        act_open_data.triggered.connect(self.open_data_dir)
+        act_backup = QAction("备份数据（zip）…", self)
+        act_backup.triggered.connect(self.backup_data)
+
+        act_replace_book = QAction("整本替换图片…", self)
+        act_replace_book.setToolTip("按页序把新照片换进去，文字和框保持不动（可选重跑 OCR）")
+        act_replace_book.triggered.connect(self.replace_book_images)
+        act_replace_page = QAction("替换本页图片…", self)
+        act_replace_page.triggered.connect(self.replace_image)
+        act_star = QAction("标为重点日期", self)
+        act_star.triggered.connect(self.toggle_star_page)
+        act_special = QAction("标记本页为特殊", self)
+        act_special.triggered.connect(self.mark_special)
+        act_del_page = QAction("删除这一页…", self)
+        act_del_page.triggered.connect(self._delete_current_page)
+
+        def std(sp):
+            return self.style().standardIcon(sp)
+
+        act_book.setIcon(std(QStyle.SP_FileIcon))
+        act_import.setIcon(std(QStyle.SP_DialogOpenButton))
+        act_prev.setIcon(std(QStyle.SP_ArrowLeft))
+        act_next.setIcon(std(QStyle.SP_ArrowRight))
+        act_back.setIcon(std(QStyle.SP_ArrowBack))
+        act_save.setIcon(std(QStyle.SP_DialogSaveButton))
+        act_confirm.setIcon(std(QStyle.SP_DialogApplyButton))
+        act_del.setIcon(std(QStyle.SP_TrashIcon))
+        self.act_multi.setIcon(std(QStyle.SP_FileDialogListView))
+        act_rebox.setIcon(std(QStyle.SP_BrowserReload))
+        act_redo.setIcon(std(QStyle.SP_BrowserReload))
+        act_undo.setIcon(std(QStyle.SP_ArrowBack))
+        act_again.setIcon(std(QStyle.SP_ArrowForward))
+        act_help.setIcon(std(QStyle.SP_DialogHelpButton))
+        act_libwin.setIcon(std(QStyle.SP_DirIcon))
+        act_find.setIcon(std(QStyle.SP_FileDialogContentsView))
+        act_issues.setIcon(std(QStyle.SP_MessageBoxWarning))
+        act_stats.setIcon(std(QStyle.SP_FileDialogInfoView))
+        act_export.setIcon(std(QStyle.SP_DialogSaveButton))
+
+        # ---------- 菜单 ----------
+        mb = self.menuBar()
+
+        m_file = mb.addMenu("文件(&F)")
+        m_file.addAction(act_book)
+        m_import = m_file.addMenu("导入")
+        m_import.addAction(act_import)
+        m_import.addAction(act_folder)
+        m_import.addAction(act_replace_book)
+        m_file.addAction(act_save)
+        m_export = m_file.addMenu("导出")
+        m_export.addAction(act_export)
+        m_export.addAction(act_docx)
+        m_export.addAction(self.act_merge)
+        m_file.addSeparator()
+        m_file.addAction(act_open_data)
+        m_file.addAction(act_backup)
+        m_file.addSeparator()
+        m_file.addAction(act_quit)
+
+        m_edit = mb.addMenu("编辑(&E)")
+        m_edit.addAction(act_undo)
+        m_edit.addAction(act_again)
+        m_edit.addSeparator()
+        m_edit.addAction(self.act_multi)
+        m_edit.addAction(self.act_split)
+        m_edit.addAction(act_lock)
+        m_edit.addSeparator()
+        m_edit.addAction(act_addbox)
+        m_edit.addAction(act_del)
+        m_edit.addAction(act_clear_orphans)
+        m_edit.addSeparator()
+        m_edit.addAction(act_edit)
+
+        m_page = mb.addMenu("页面(&P)")
+        m_page.addAction(act_redo)
+        m_page.addAction(act_rebox)
+        m_page.addAction(act_redo_book)
+        m_page.addAction(act_charmodel)
+        m_page.addAction(act_az)
+        m_page.addSeparator()
+        m_page.addAction(act_confirm)
+        m_page.addAction(self.act_lock_text)
+        m_page.addAction(self.act_lock_boxes)
+        m_page.addAction(act_auto_next)
+        m_page.addSeparator()
+        m_page.addAction(act_note)
+        m_page.addAction(act_star)
+        m_page.addAction(act_special)
+        m_page.addAction(act_replace_page)
+        m_page.addAction(act_del_page)
+        m_page.addSeparator()
+        m_page.addAction(act_prev_issue)
+        m_page.addAction(act_next_issue)
+        m_page.addSeparator()
+        m_nudge = m_page.addMenu("整页框微调（1 像素）")
+        for label, dx, dy, key in (
+            ("上移", 0, -1, "Ctrl+Alt+Up"),
+            ("下移", 0, 1, "Ctrl+Alt+Down"),
+            ("左移", -1, 0, "Ctrl+Alt+Left"),
+            ("右移", 1, 0, "Ctrl+Alt+Right"),
+        ):
+            a = QAction(label, self)
+            a.setShortcut(QKeySequence(key))
+            a.triggered.connect(lambda _=False, dx=dx, dy=dy: self.nudge_boxes(dx, dy))
+            m_nudge.addAction(a)
+
+        m_lib = mb.addMenu("字库(&L)")
+        m_lib.addAction(act_libwin)
+        m_lib.addSeparator()
+        m_lib.addAction(act_lib_confirm_action)
+        m_lib.addAction(self.act_autolib)
+        m_lib.addAction(self.act_lib_confirm)
+        m_lib.addSeparator()
+        m_lib.addAction(act_fill)
+        m_lib.addAction(act_fill_book)
+        m_lib.addAction(act_sim)
+        m_lib.addAction(act_sim_img)
+        m_lib.addAction(act_find)
+
+        m_view = mb.addMenu("视图(&V)")
+        m_view.addAction(act_boxes)
+        m_view.addAction(act_prev)
+        m_view.addAction(act_next)
+        m_view.addAction(act_back)
+        m_view.addAction(act_diff)
+        m_view.addSeparator()
+        m_view.addAction(act_issues)
+        m_view.addAction(act_stats)
+        m_view.addSeparator()
+        m_rot = m_view.addMenu("旋转 / 缩放")
+        m_rot.addAction(act_rot_l)
+        m_rot.addAction(act_rot_r)
+        m_rot.addAction(act_level)
+        m_rot.addAction(act_fit)
+
+        m_help = mb.addMenu("帮助(&H)")
+        m_help.addAction(act_help)
         m_help.addAction(act_about)
 
-        for a in (act_book, act_import, act_redo, act_rebox, act_confirm, act_save):
-            tb.addAction(a)
+        # ---------- 工具栏：一行常用，其余进「更多」 ----------
+        tb.addAction(act_book)
+        tb.addAction(act_import)
         tb.addSeparator()
-        for a in (act_unknown, act_del, act_keep, act_sim):
-            tb.addAction(a)
+        tb.addAction(act_prev)
+        tb.addAction(act_next)
+        tb.addAction(act_back)
         tb.addSeparator()
-        for a in (act_prev, act_next, act_back, act_diff, act_area):
-            tb.addAction(a)
+        tb.addAction(act_confirm)
+        tb.addAction(act_save)
+        tb.addSeparator()
+        tb.addAction(act_unknown)
+        tb.addAction(act_del)
+        tb.addAction(act_keep)
+        tb.addSeparator()
+        tb.addAction(act_boxes)
+        tb.addAction(self.act_multi)
+        tb.addSeparator()
+        tb.addAction(act_rebox)
+        tb.addSeparator()
+
+        more = QMenu(self)
+        more.addAction(act_redo)
+        more.addAction(act_rebox)
+        more.addAction(act_undo)
+        more.addAction(act_again)
+        more.addSeparator()
+        more.addAction(act_diff)
+        more.addAction(act_issues)
+        more.addAction(act_stats)
+        more.addSeparator()
+        more.addAction(act_libwin)
+        more.addAction(act_sim)
+        more.addAction(act_find)
+        more.addSeparator()
+        more.addAction(act_export)
+        more.addAction(act_docx)
+        more.addAction(act_help)
+        btn_more = QToolButton(self)
+        btn_more.setText("更多")
+        btn_more.setMenu(more)
+        btn_more.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(btn_more)
+
+        self.act_multi_dup = self.act_multi
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["日记本 / 页"])
-        self.tree.setMinimumWidth(230)
+        self.tree.setMinimumWidth(250)
+        self.tree.setIconSize(QSize(40, 52))
+        self.tree.setUniformRowHeights(False)
+        self.tree.setColumnWidth(0, 200)
+        self.tree.header().setStretchLastSection(True)
         self.tree.currentItemChanged.connect(self.on_tree_select)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.on_tree_menu)
@@ -537,7 +657,7 @@ class MainWindow(QMainWindow):
         main = QSplitter(Qt.Horizontal)
         main.addWidget(left)
         main.addWidget(center)
-        main.setSizes([210, 1000])
+        main.setSizes([265, 960])
         self.setCentralWidget(main)
 
         dock = QDockWidget("字库", self)
@@ -577,29 +697,35 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         dock.hide()
 
-        dock2 = QDockWidget("待办", self)
+        # 右侧一个「检查器」：待办 / 图表放同一个面板的两个标签页，省地方
+        dock_right = QDockWidget("检查器", self)
+        tabs = QTabWidget()
+        tabs.setDocumentMode(True)
+
         todo = QWidget()
         tv = QVBoxLayout(todo)
+        tv.setContentsMargins(6, 6, 6, 6)
         self.todo_list = QListWidget()
         self.todo_list.itemDoubleClicked.connect(self.on_todo_click)
         tv.addWidget(self.todo_list)
         btn_refresh = QPushButton("刷新")
         btn_refresh.clicked.connect(self.refresh_pending)
         tv.addWidget(btn_refresh)
-        dock2.setWidget(todo)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock2)
+        tabs.addTab(todo, "待办")
 
-        dock3 = QDockWidget("图表", self)
         figs = QWidget()
         fv = QVBoxLayout(figs)
+        fv.setContentsMargins(6, 6, 6, 6)
         self.fig_list = QListWidget()
         self.fig_list.setViewMode(QListWidget.IconMode)
         self.fig_list.setIconSize(QSize(110, 110))
         self.fig_list.setResizeMode(QListWidget.Adjust)
         self.fig_list.itemDoubleClicked.connect(self.on_fig_click)
         fv.addWidget(self.fig_list)
-        dock3.setWidget(figs)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock3)
+        tabs.addTab(figs, "图表")
+        dock_right.setWidget(tabs)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock_right)
+        self.right_dock = dock_right
 
         self.status = QLabel("就绪")
         self.statusBar().addWidget(self.status)
@@ -619,6 +745,28 @@ class MainWindow(QMainWindow):
         self.lock_label.setText(f"已确认框 {done}/{len(pages)} 页")
 
     # ---------------- tree ----------------
+    def _page_icon(self, pid: str, status: str):
+        """页节点的小缩略图，顺手把状态画成左边一条色带。"""
+        key = (pid, status)
+        if key in self._icons:
+            return self._icons[key]
+        path = pipeline.page_image_path(pid)
+        pm = QPixmap(str(path))
+        if pm.isNull():
+            self._icons[key] = None
+            return None
+        pm = pm.scaled(40, 52, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        canvas = QPixmap(pm.width() + 4, pm.height())
+        canvas.fill(QColor(30, 33, 40))
+        painter = QPainter(canvas)
+        painter.drawPixmap(4, 0, pm)
+        color = {"done": QColor(0, 190, 80), "special": QColor(240, 170, 30)}.get(
+            status, QColor(90, 96, 110))
+        painter.fillRect(0, 0, 3, canvas.height(), color)
+        painter.end()
+        self._icons[key] = canvas
+        return canvas
+
     def reload_tree(self) -> None:
         self._update_lock_label()
         self.tree.blockSignals(True)
@@ -649,10 +797,20 @@ class MainWindow(QMainWindow):
                 mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
                 if p["star"]:
                     mark = "★" + mark.strip() + " " if mark.strip() else "★ "
-                date = (p["date"] or "").replace("-", ".")
-                label = f"{mark}{date} 第 {p['page_no']} 页" if date else f"{mark}第 {p['page_no']} 页"
+                date = (p["date"] or "")
+                short = date[5:].replace("-", ".") if len(date) >= 10 else ""
+                # 年份在分组标题上，这里只留 月.日，列才不会被挤到省略号
+                label = (f"{mark}{short} · 第 {p['page_no']} 页" if short
+                         else f"{mark}第 {p['page_no']} 页")
                 ch = QTreeWidgetItem([label])
                 ch.setData(0, Qt.UserRole, ("page", p["id"]))
+                icon = self._page_icon(p["id"], p["status"])
+                if icon is not None:
+                    ch.setIcon(0, icon)
+                if p["status"] == "done":
+                    ch.setForeground(0, QColor(120, 210, 150))
+                elif p["status"] == "special":
+                    ch.setForeground(0, QColor(240, 180, 90))
                 it.addChild(ch)
         self.tree.expandAll()
         self.tree.blockSignals(False)
@@ -1362,6 +1520,17 @@ class MainWindow(QMainWindow):
         if p:
             ph = pipeline.dhash(str(p))
             db.add_char_image(text, str(p), self.cur_page["id"], idx, phash=ph, source="auto")
+
+    def _lib_confirm_current(self) -> None:
+        idx = self.current_idx()
+        if idx is None:
+            self.status.setText("先在左边点一个字")
+            return
+        self.save_current_char_confirm(idx)
+
+    def _delete_current_page(self) -> None:
+        if self.cur_page:
+            self.delete_page(self.cur_page["id"])
 
     def save_current_char(self) -> None:
         idx = self.current_idx()
