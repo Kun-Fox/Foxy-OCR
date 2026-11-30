@@ -51,18 +51,16 @@ def main() -> int:
     if "丙" not in w.text.toPlainText():
         print("FAIL 右栏没同步", w.text.toPlainText()); ok = False
 
-    # 2) 空框 → 重建文本补 ▢
-    w.chars[1]["t"] = ""
-    w.rebuild_text_from_boxes()
-    if "▢" not in w.text.toPlainText():
-        print("FAIL 没补占位符", w.text.toPlainText()); ok = False
-    if len(w.chars) != 2:
-        print("FAIL 框数量变了"); ok = False
-
-    # 3) 重建后落库
-    p = db.load_page(pid)
-    if "".join(x["t"] for x in p["chars"]) != w.text.toPlainText().replace("\n", ""):
-        print("FAIL 落库文本不一致"); ok = False
+    # 2) 删字不删框：删掉第 2 个字，字少一个、孤儿框多一个
+    w.load_page(pid)
+    app.processEvents()
+    w.text.setPlainText("丙")
+    w.apply_text_edit()
+    app.processEvents()
+    if len(w.chars) != 1:
+        print("FAIL 删字后字数不对", [c["t"] for c in w.chars]); ok = False
+    if len(w.orphans) != 1:
+        print("FAIL 删掉的那个框没留下", w.orphans); ok = False
 
     print("ALL PASS" if ok else "FAILED")
     return 0 if ok else 1

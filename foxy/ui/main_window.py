@@ -94,6 +94,7 @@ class MainWindow(QMainWindow):
         avail = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1280, int(avail.width() * 0.96)), min(820, int(avail.height() * 0.94)))
         self.chars: list[dict] = []
+        self.orphans: list[dict] = []   # 删掉字以后留下的空框（只画，不参与文字）
         self.lines: list[dict] = []
         self.cur_page: dict | None = None
         self.cur_positions: list[int] = []
@@ -390,10 +391,9 @@ class MainWindow(QMainWindow):
         act_redo_book.triggered.connect(self.redo_book)
         m_page.addAction(act_redo_book)
         m_page.addSeparator()
-        act_resync = QAction("按字框重建文本", self)
-        act_resync.setToolTip("以左侧框为准重排右侧文字：空框补占位符 ▢，多出来的字丢掉")
-        act_resync.triggered.connect(self.rebuild_text_from_boxes)
-        m_page.addAction(act_resync)
+        act_clear_orphans = QAction("清掉本页空框（删字留下的）", self)
+        act_clear_orphans.triggered.connect(self.clear_orphans)
+        m_page.addAction(act_clear_orphans)
         m_nudge = m_page.addMenu("整页框微调（1 像素）")
         for label, dx, dy, key in (
             ("上移", 0, -1, "Ctrl+Alt+Up"),
@@ -443,6 +443,7 @@ class MainWindow(QMainWindow):
         self.act_multi.setShortcut("Ctrl+E")
         self.act_multi.toggled.connect(self.toggle_multi_mode)
         m_view.addAction(self.act_multi)
+        m_page.addAction(self.act_multi)
         self.act_split = QAction("按数字切分选中的框…", self)
         self.act_split.setShortcut("Ctrl+Shift+N")
         self.act_split.triggered.connect(self.split_multi)
@@ -771,7 +772,7 @@ class MainWindow(QMainWindow):
             self.load_page(pid)
         self._redo.append((pid, [dict(c) for c in self.chars]))
         self.chars = [dict(c) for c in chars]
-        db.save_page(pid, chars=self.chars)
+        db.save_page(pid, chars=self.chars, orphans=self.orphans)
         self.refresh_view()
         self.status.setText("已撤销一步")
 
@@ -787,7 +788,7 @@ class MainWindow(QMainWindow):
             self.load_page(pid)
         self._undo.append((pid, [dict(c) for c in self.chars]))
         self.chars = [dict(c) for c in chars]
-        db.save_page(pid, chars=self.chars)
+        db.save_page(pid, chars=self.chars, orphans=self.orphans)
         self.refresh_view()
         self.status.setText("已重做一步")
 
@@ -798,6 +799,7 @@ class MainWindow(QMainWindow):
         if not page:
             return
         self.cur_page = page
+        self.orphans = list(page.get("orphans") or [])
         self.chars = page["chars"]
         self.lines = page["lines"]
         img = pipeline.page_image_path(pid)
@@ -908,6 +910,20 @@ class MainWindow(QMainWindow):
         old_chars = [dict(c) for c in self.chars]
         old_flat = "".join(c["t"] for c in old_chars)
         new_flat = new_text.replace("\n", "")
+        if not old_flat:
+            # Ctrl+A 删光再粘贴：没有旧字可对，直接按行铺，别都堆到左上角
+            lines0: list[int] = []
+            ln = 0
+            for ch in new_text:
+                if ch == "\n":
+                    ln += 1
+                    continue
+                lines0.append(ln)
+            self.chars = self._redistribute_by_lines(new_flat, lines0, [])
+            self._resync_text()
+            self.image.set_chars(self.chars)
+            self.dirty = True
+            return
 
         # 新文本里每个字属于第几行
         lines: list[int] = []
@@ -960,7 +976,10 @@ class MainWindow(QMainWindow):
                             c["line"] = lines[j1 + off]
                             out.append(c)
                         else:
+                            # 这一段被替换掉、旧字比新字多：多出来的字删掉，框留成孤儿
                             db.add_edit(self.cur_page["id"], i1 + off, "delete", c["t"], "")
+                            self.orphans.append({"x0": c["x0"], "y0": c["y0"],
+                                                 "x1": c["x1"], "y1": c["y1"]})
                     else:
                         prev = out[-1] if out else None
                         nxt = old_chars[i2] if i2 < len(old_chars) else None
@@ -982,7 +1001,11 @@ class MainWindow(QMainWindow):
                 continue
             if tag == "delete":
                 for k in range(i1, i2):
-                    db.add_edit(self.cur_page["id"], k, "delete", old_chars[k]["t"], "")
+                    c = old_chars[k]
+                    db.add_edit(self.cur_page["id"], k, "delete", c["t"], "")
+                    # 删字不删框：框记录的是「纸上写在哪」，文字删了框要留着
+                    self.orphans.append({"x0": c["x0"], "y0": c["y0"],
+                                         "x1": c["x1"], "y1": c["y1"]})
                 continue
 
         got = "".join(c["t"] for c in out)
@@ -1085,7 +1108,7 @@ class MainWindow(QMainWindow):
         # 先把场景里当前的框位置抄回来，再同步文本——否则拖动过但没落库的框会被重绘弹回去
         self.chars = self.image.collect_chars(self.chars)
         self.apply_text_edit()
-        db.save_page(self.cur_page["id"], chars=self.chars, lines=self.lines)
+        db.save_page(self.cur_page["id"], chars=self.chars, orphans=self.orphans, lines=self.lines)
         self.cur_page = db.load_page(self.cur_page["id"])
         self.dirty = False
         self.status.setText("已保存")
@@ -1146,6 +1169,9 @@ class MainWindow(QMainWindow):
             self.status.setText(f"已把本页 {n} 个字入库")
 
     def _maybe_welcome(self) -> None:
+        # 自动化/离屏跑测试时别弹模态框，否则会卡住整个测试套件
+        if QApplication.platformName() == "offscreen":
+            return
         if db.get_setting("welcomed", "0") == "1":
             return
         db.set_setting("welcomed", "1")
@@ -1401,7 +1427,7 @@ class MainWindow(QMainWindow):
         tmp.unlink(missing_ok=True)
         if filled:
             self.dirty = True
-            db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+            db.save_page(self.cur_page["id"], chars=self.chars, orphans=self.orphans, status=self.cur_page["status"])
             self.refresh_view()
             self.refresh_pending()
         self.status.setText(f"字库补全：{filled}/{len(targets)} 个字")
@@ -1649,7 +1675,7 @@ class MainWindow(QMainWindow):
             c["y0"] = max(0, c.get("y0", 0) + dy)
             c["y1"] = max(1, c.get("y1", 1) + dy)
         self.dirty = True
-        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+        db.save_page(self.cur_page["id"], chars=self.chars, orphans=self.orphans, status=self.cur_page["status"])
         self.refresh_view(self.current_idx(), True)
         self.status.setText(f"整页框已移动（{dx:+d}, {dy:+d}）")
 
@@ -1697,28 +1723,9 @@ class MainWindow(QMainWindow):
         c["t"] = text
         self._resync_text()
         self.dirty = True
-        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
+        db.save_page(self.cur_page["id"], chars=self.chars, orphans=self.orphans, status=self.cur_page["status"])
         self.refresh_view(idx, True)
         self.status.setText(f"第 {idx + 1} 字改成「{text}」")
-
-    def rebuild_text_from_boxes(self) -> None:
-        """以框为准重排文字：空框补 ▢，图上没有的字丢掉。"""
-        if not self.cur_page:
-            return
-        self._snapshot()
-        n = 0
-        for c in self.chars:
-            if c.get("st") == "figure":
-                continue
-            if not (c.get("t") or "").strip():
-                c["t"] = "▢"
-                c["st"] = "unknown" if c.get("st", "ok") == "ok" else c.get("st")
-                n += 1
-        self._resync_text()
-        self.dirty = True
-        db.save_page(self.cur_page["id"], chars=self.chars, status=self.cur_page["status"])
-        self.refresh_view(self.current_idx(), True)
-        self.status.setText(f"已按框重建文本" + (f"，补了 {n} 个占位符" if n else ""))
 
     def _resync_text(self) -> None:
         """不改字框，只把右栏文字换成字框拼出来的结果。"""
@@ -1897,6 +1904,19 @@ class MainWindow(QMainWindow):
         m.addAction("标为重点日期", self.toggle_star_page)
         m.addAction("标记本页为特殊", self.mark_special)
         m.exec(gpos)
+
+    def clear_orphans(self) -> None:
+        """清掉删字后留下的空框（它们只画在图上，不参与文字）。"""
+        if not self.orphans:
+            self.status.setText("本页没有空框")
+            return
+        n = len(self.orphans)
+        self._snapshot()
+        self.orphans = []
+        self.image.set_page(self.page_image_path(self.cur_page['id']), self.chars, self.orphans)
+        self.dirty = True
+        self.save_now()
+        self.status.setText(f"清掉 {n} 个空框")
 
     def swap_chars(self, i: int, j: int) -> None:
         """对调两个字：只换文字，框留在原位（框记录的是“写在哪”）。"""

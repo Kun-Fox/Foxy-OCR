@@ -106,6 +106,8 @@ def conn() -> sqlite3.Connection:
                 _conn.execute("ALTER TABLE pages ADD COLUMN star INTEGER DEFAULT 0")
             if "src" not in cols:
                 _conn.execute("ALTER TABLE pages ADD COLUMN src TEXT DEFAULT ''")
+            if "orphan_json" not in cols:
+                _conn.execute("ALTER TABLE pages ADD COLUMN orphan_json TEXT DEFAULT '[]'")
             if "text_locked" not in cols:
                 _conn.execute("ALTER TABLE pages ADD COLUMN text_locked INTEGER DEFAULT 0")
             if "boxes_locked" not in cols:
@@ -245,6 +247,7 @@ def backup_db(tag: str = "auto", keep: int = 30) -> str:
 
 
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
+              orphans: list | None = None,
               status: str | None = None, note: str | None = None, engine: str | None = None,
               date: str | None = None) -> None:
     sets, args = [], []
@@ -252,6 +255,8 @@ def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
         sets.append("lines_json=?"); args.append(json.dumps(lines, ensure_ascii=False))
     if chars is not None:
         sets.append("chars_json=?"); args.append(json.dumps(chars, ensure_ascii=False))
+    if orphans is not None:
+        sets.append("orphan_json=?"); args.append(json.dumps(orphans, ensure_ascii=False))
     if status is not None:
         sets.append("status=?"); args.append(status)
     if note is not None:
@@ -272,6 +277,7 @@ def load_page(pid: str) -> dict | None:
     d = dict(r)
     d["lines"] = json.loads(d.pop("lines_json") or "[]")
     d["chars"] = json.loads(d.pop("chars_json") or "[]")
+    d["orphans"] = json.loads(d.pop("orphan_json", "[]") or "[]")
     return d
 
 

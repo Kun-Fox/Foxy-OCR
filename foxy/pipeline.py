@@ -216,66 +216,55 @@ def _map_model_rows(lines: list[str], rows: list[list[tuple[int, int, int, int]]
 
 
 def relayout(pid: str, text_lines: list[str] | None = None) -> None:
-    """按现有文字重排字框，绝不改字。"""
+    """只重排版面：文字、分行、字数一个都不动，只把框重新贴到行上。
+
+    以前这里会把整段文字按行宽重新切分，虽然字没丢，但右边文本的分行
+    会跟着变——用户看到的就是「重跑框把我文本排版打乱了」。现在改成：
+    按字自己的 line 分组，行数和每行字数完全保持，只重算坐标。
+    """
     page = db.load_page(pid)
     if not page:
         return
     cache = page_image_path(pid)
     if not Path(cache).exists():
-        # 缓存渲染图可能被清掉（清理/换机/误删），从原图重新渲染一份，
-        # 别让「重跑框」直接抛 FileNotFoundError。
         src = page.get("image_path") or ""
         if not src or not Path(src).exists():
             raise RuntimeError("这一页的渲染图和原图都找不到了，没法重跑框")
         layout.render_page(str(src), str(cache))
     img = layout.imread_gray(str(cache))
-    stored = page.get("lines") or []
+
+    chars = page.get("chars") or []
     if text_lines is not None:
-        lines = [t for t in text_lines if t]
+        line_texts = [t for t in text_lines if t]
     else:
-        lines = [ln.get("text", "") for ln in stored]
-        if not any(lines):
-            # 老数据里行只存了坐标，文字得从字框拼回来
-            buf: dict[int, list[str]] = {}
-            for c in page.get("chars") or []:
-                buf.setdefault(int(c.get("line", 0)), []).append(c.get("t", ""))
-            if stored:
-                lines = ["".join(buf.get(i, [])) for i in range(len(stored))]
-            else:
-                lines = ["".join(v for _, v in sorted(buf.items()))]
-        lines = [t for t in lines if t]
-    if not lines:
-        return
-    whole = "".join(lines)
-    ref_boxes = None
-    ref_chars = None
-    model = db.get_setting("char_model", "")
-    if model and chardet.available(model):
-        boxes = chardet.char_boxes(str(page_image_path(pid)), model)
-        if boxes:
-            rows = chardet.group_lines(boxes)
-            ref_boxes, ref_chars = _map_model_rows(lines, rows)
-            if ref_boxes:
-                page_new = layout.split_page(img, str(page_image_path(pid)), True, lines,
-                                             ref_boxes=ref_boxes, ref_chars=ref_chars)
-                save_layout(pid, page_new, engine="char-model", date=page.get("date") or "")
-                return
-    # 有检测模型时行框以检测为准，再把整段文字按行宽比例分回去。
-    # 这样即使这一页原来的行结构被弄坏了，也只靠文字就能重建，不用再 OCR。
+        buf: dict[int, list[str]] = {}
+        for c in chars:
+            buf.setdefault(int(c.get("line", 0)), []).append(c.get("t", ""))
+        order = sorted(buf)
+        line_texts = ["".join(buf[i]) for i in order]
+        if not any(line_texts):
+            return
+    n = len(line_texts)
+
+    stored = page.get("lines") or []
+    boxes = None
+    # 优先用行检测；只有「行数完全一致」时才敢用，否则宁可用原来的行框
     if db.get_setting("det_boxes", "1") == "1":
         raw = det.line_boxes(str(page_image_path(pid)))
         if raw:
-            boxes_cl = sorted(det.cluster_lines(raw), key=lambda b: b[1])
-            if boxes_cl:
-                widths = [max(1, b[2] - b[0]) for b in boxes_cl]
-                lines = _split_text_by_widths(whole, widths)
-                ref_boxes = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in boxes_cl]
-    if ref_boxes is None:
-        ref_boxes = [(int(ln["x0"]), int(ln["y0"]), int(ln["x1"]), int(ln["y1"])) for ln in stored]
-        if len(ref_boxes) != len(lines):
-            ref_boxes = None
-    page_new = layout.split_page(img, str(page_image_path(pid)), True, lines,
-                                 ref_boxes=ref_boxes)
+            cl = sorted(det.cluster_lines(raw), key=lambda b: b[1])
+            if len(cl) == n:
+                boxes = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in cl]
+    if boxes is None and len(stored) == n:
+        boxes = [(int(ln["x0"]), int(ln["y0"]), int(ln["x1"]), int(ln["y1"]))
+                 for ln in stored]
+
+    page_new = layout.split_page(img, str(page_image_path(pid)), True, line_texts,
+                                 ref_boxes=boxes)
+    # split_page 可能因为行内字数和框数对不上而挪字，这里再兜一次：
+    got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
+    if got != "".join(line_texts):
+        return          # 宁可不动，也绝不改字
     save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")
 
 
