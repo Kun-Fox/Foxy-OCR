@@ -338,6 +338,9 @@ class MainWindow(QMainWindow):
         act_next = QAction("下一页", self)
         act_next.setShortcut("Alt+Right")
         act_next.triggered.connect(lambda: self.step_page(1))
+        act_goto = QAction("跳到页…", self)
+        act_goto.setShortcut("Ctrl+G")
+        act_goto.triggered.connect(self.goto_page)
         act_back = QAction("返回", self)
         act_back.setShortcut("Alt+Up")
         act_back.triggered.connect(self.go_back)
@@ -582,6 +585,7 @@ class MainWindow(QMainWindow):
         m_view.addAction(act_boxes)
         m_view.addAction(act_prev)
         m_view.addAction(act_next)
+        m_view.addAction(act_goto)
         m_view.addAction(act_back)
         m_view.addAction(act_diff)
         m_view.addSeparator()
@@ -2038,6 +2042,26 @@ class MainWindow(QMainWindow):
             return
         pid, idx = data
         self.jump_to(pid, int(idx))
+
+    def goto_page(self) -> None:
+        """按页号跳转：整本上千页时比一页页翻快。"""
+        bid = self.current_book_id() or (self.cur_page or {}).get("book_id")
+        if not bid:
+            return
+        pages = db.pages_of(bid)
+        if not pages:
+            return
+        nums = [int(p["page_no"]) for p in pages]
+        n, ok = QInputDialog.getInt(self, "跳到页", f"页号（{min(nums)}–{max(nums)}）",
+                                    min(nums), min(nums), max(nums))
+        if not ok:
+            return
+        for p in pages:
+            if int(p["page_no"]) == n:
+                self.load_page(p["id"])
+                self.sync_tree(p["id"])
+                return
+        self.status.setText(f"没有第 {n} 页")
 
     def step_page(self, delta: int) -> None:
         if not self.cur_page:
