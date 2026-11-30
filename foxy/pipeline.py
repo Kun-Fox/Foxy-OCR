@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import azlayout, config, db, layout, ocr
+from . import azlayout, config, db, det, layout, ocr
 from .config import CACHE_DIR  # noqa: F401  （保持对外接口不变）
 
 DATE_RE = re.compile(r"(20\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})")
@@ -82,6 +82,33 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
             # 想关掉横向锚点就设 azure_xsplit=0
             if db.get_setting("azure_xsplit", "1") == "1":
                 ref_chars = lines_az or None
+
+    if boxes is None and db.get_setting("det_boxes", "1") == "1":
+        # Azure 没用上（没密钥/行数差太多）时，试一下本地的检测模型：
+        # 它给的是真正的行框，比按墨迹均分准得多。
+        if progress:
+            progress("本地检测行框…")
+        raw = det.line_boxes(str(out))
+        if raw:
+            fake = [{"chars": [["", (0, b[0], b[1], b[2], b[3])]], "band": (b[1], b[3])}
+                    for b in raw]
+            groups = azlayout.match_lines(lines, fake)
+            if groups:
+                fake = azlayout.merge_groups(fake, groups)
+                W = gray.shape[1]
+                boxes = []
+                for ln in fake:
+                    cs = ln.get("chars") or []
+                    if cs:
+                        boxes.append((min(c[1][0] for c in cs), min(c[1][1] for c in cs),
+                                      max(c[1][2] for c in cs), max(c[1][3] for c in cs)))
+                    else:
+                        y0, y1 = ln.get("band", (0, 0))
+                        boxes.append((0, int(y0), W, int(y1)))
+                hs = sorted(b[3] - b[1] for b in boxes)
+                med = hs[len(hs) // 2]
+                if med <= 0 or hs[-1] > 2.2 * med:
+                    boxes = None
     ref_full = db.get_setting("azure_char_boxes", "0") == "1"
     page = layout.split_page(gray, str(out), ok, lines, boxes, ref_chars, ref_full)
     if warn:
@@ -147,11 +174,31 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
     if not page:
         return
     img = layout.imread_gray(str(page_image_path(pid)))
-    lines = text_lines or [ln.get("text", "") for ln in page.get("lines", [])]
-    lines = [ln for ln in lines if ln]
-    if not lines:
-        return
-    page_new = layout.split_page(img, str(page_image_path(pid)), True, lines)
+    # 文字没变，行框就别重猜：直接沿用这一页已经存好的行矩形，
+    # 只在该行范围内重新切字。否则一旦没有 Azure 行框兜底，
+    # 均分出来的「行带」会两行高，字框就变成一根根竖条。
+    stored = page.get("lines") or []
+    lines = text_lines if text_lines is not None else [ln.get("text", "") for ln in stored]
+    ref_boxes = None
+    # 先问本地检测模型要行框：它给的是贴着字的真行框。
+    # 存着的 lines 有可能已经被旧的均分逻辑弄歪了，不能无条件信。
+    if db.get_setting("det_boxes", "1") == "1":
+        raw = det.line_boxes(str(page_image_path(pid)))
+        if raw:
+            boxes_cl = det.cluster_lines(raw)
+            mine = [t for t in lines if t]
+            if len(boxes_cl) == len(mine):
+                ref_boxes = [(b[0], b[1], b[2], b[3]) for b in boxes_cl]
+                lines = mine
+    if ref_boxes is None:
+        ref_boxes = [(int(ln["x0"]), int(ln["y0"]), int(ln["x1"]), int(ln["y1"])) for ln in stored]
+        if len(ref_boxes) != len(lines) or not any(lines):
+            ref_boxes = None
+            lines = [ln for ln in lines if ln]
+            if not lines:
+                return
+    page_new = layout.split_page(img, str(page_image_path(pid)), True, lines,
+                                 ref_boxes=ref_boxes)
     save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")
 
 
