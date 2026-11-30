@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem,
 )
 
-from .. import db, issues, pipeline, similar
+from .. import db, issues, layout, ocr, pipeline, similar
 from ..textbuild import build_text, position_to_char
 from ..config import CROP_DIR
 from .image_view import ImageView
@@ -231,7 +231,11 @@ class MainWindow(QMainWindow):
         act_folder = QAction("导入文件夹…", self)
         act_folder.triggered.connect(self.import_folder)
         act_redo = QAction("重跑 OCR", self)
-        act_redo.triggered.connect(self.redo_ocr)
+        act_redo.setToolTip("只重新识别文字，现有字框一根不动")
+        act_redo.triggered.connect(self.redo_text_only)
+        act_rebox = QAction("重跑框", self)
+        act_rebox.setToolTip("只按现有文字重排字框，不调用 OCR")
+        act_rebox.triggered.connect(self.redo_boxes_only)
         act_confirm = QAction("确认本页", self)
         act_confirm.setShortcut("Ctrl+Enter")
         act_confirm.triggered.connect(self.confirm_page)
@@ -343,6 +347,8 @@ class MainWindow(QMainWindow):
         m_file.addAction(act_quit)
 
         m_page = mb.addMenu("页面")
+        m_page.addAction(act_redo)
+        m_page.addAction(act_rebox)
         for a in (act_confirm, act_redo, act_note, act_lock, act_edit, act_addbox):
             m_page.addAction(a)
         act_auto_next = QAction("确认后自动翻到下一张未确认", self)
@@ -471,7 +477,7 @@ class MainWindow(QMainWindow):
         act_about.triggered.connect(self.show_about)
         m_help.addAction(act_about)
 
-        for a in (act_book, act_import, act_redo, act_confirm, act_save):
+        for a in (act_book, act_import, act_redo, act_rebox, act_confirm, act_save):
             tb.addAction(a)
         tb.addSeparator()
         for a in (act_unknown, act_del, act_keep, act_sim):
@@ -1757,8 +1763,11 @@ class MainWindow(QMainWindow):
             m.addAction("删除此框（不留占位）", lambda: self.drop_box(idx))
             m.addSeparator()
         m.addAction("显示 / 隐藏所有框（Ctrl+B）", lambda: self.image.toggle_boxes())
-        m.addAction("重跑本页 OCR", self.redo_ocr)
+        m.addAction("重跑文字（框不动）", self.redo_text_only)
+        m.addAction("重跑框（文字不动）", self.redo_boxes_only)
+        m.addAction("重跑整页（文字+框）", self.redo_ocr)
         m.addAction("替换本页图片…", self.replace_image)
+        m.addAction("整本替换图片…", self.replace_book_images)
         m.addAction("页面备注…", self.edit_note)
         m.addAction("标为重点日期", self.toggle_star_page)
         m.addAction("标记本页为特殊", self.mark_special)
@@ -1818,6 +1827,68 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "失败", str(e))
         self.load_page(self.cur_page["id"])
         self.status.setText("图片已替换并重新识别")
+
+    def replace_book_images(self) -> None:
+        """整本换图：按页序配同目录下的新照片，逐页重渲染（OCR 可选）。
+
+        这是给「重拍了一遍日记」用的。直接改文件夹里旧文件的后缀没用——
+        页面显示的是 data/cache 里渲染过的图，而且库里的 src 记录会对不上。
+        """
+        bid = self.current_book_id()
+        if not bid:
+            QMessageBox.information(self, "先选一本书", "在左边点一本日记，再整本换图。")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "选新照片所在的文件夹")
+        if not folder:
+            return
+        exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+        files = [p for p in Path(folder).iterdir()
+                 if p.is_file() and p.suffix.lower() in exts]
+        pages = sorted(db.pages_of(bid), key=lambda p: int(p["page_no"]))
+        if not files or not pages:
+            QMessageBox.information(self, "没有可替换的", "文件夹里没图，或者这本还没有页。")
+            return
+
+        # 文件名开头的数字是「本号+页号」（18001、18002n 都算第 1 本第 1 页），
+        # 按这个数字分组排序，再按顺序配页；同组多张取最近改的那张。
+        groups: dict[int, list[Path]] = {}
+        for f in files:
+            m = re.match(r"(\d+)", f.stem)
+            groups.setdefault(int(m.group(1)) if m else 10 ** 9, []).append(f)
+        chosen = [max(groups[k], key=lambda p: p.stat().st_mtime) for k in sorted(groups)]
+        pairs = list(zip(pages, chosen))
+        if not pairs:
+            return
+        n = len(pairs)
+        box = QMessageBox(self)
+        box.setWindowTitle("整本替换图片")
+        box.setText(f"文件夹里有 {len(files)} 张图，这本有 {len(pages)} 页。\n"
+                    f"即将替换 {n} 页，页面图会重新生成。")
+        box.setInformativeText("要不要顺便重跑 OCR？\n"
+                               "「重跑 OCR」= 文字和框都按新图重来；\n"
+                               "「只换图」= 文字保留，只按新图重排版框。")
+        b_reocr = box.addButton("重跑 OCR", QMessageBox.YesRole)
+        b_img = box.addButton("只换图", QMessageBox.NoRole)
+        box.addButton("取消", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() not in (b_reocr, b_img):
+            return
+        reocr = box.clickedButton() is b_reocr
+        done = 0
+        for pg, f in pairs:
+            db.x("UPDATE pages SET image_path=? WHERE id=?", (str(f), pg["id"]))
+            try:
+                if reocr:
+                    pipeline.redo_ocr(pg["id"])
+                else:
+                    layout.render_page(str(f), str(pipeline.page_image_path(pg["id"])))
+                    pipeline.relayout(pg["id"])
+                done += 1
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "有一页失败", f"第 {pg['page_no']} 页：{e}")
+        self.reload_tree()
+        self.load_page(pages[0]["id"])
+        self.status.setText(f"已替换 {done} 页图片" + ("（含重跑 OCR）" if reocr else "（文字未动）"))
 
     def mark_special(self) -> None:
         if not self.cur_page:
@@ -2184,12 +2255,67 @@ class MainWindow(QMainWindow):
         self.reload_tree()
         self.status.setText("整本重跑结束" if not stopped["v"] else "已停止")
 
+    def redo_text_only(self) -> None:
+        """只重新识别文字：现有的字框一根不动。"""
+        if not self.cur_page:
+            return
+        if self.cur_page.get("text_locked"):
+            QMessageBox.information(self, "文本已锁定", "先取消「确定文本」再重跑 OCR。")
+            return
+        if QMessageBox.question(self, "重跑 OCR", "只替换文字，字框保持不动。继续？") != QMessageBox.Yes:
+            return
+        try:
+            lines = ocr.transcribe(self.cur_page["image_path"])
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "失败", str(e))
+            return
+        text = "".join(lines)
+        chars = [dict(c) for c in self.chars]
+        if len(text) == len(chars):
+            for c, t in zip(chars, text):
+                c["t"] = t
+                c["st"] = "ok"
+                c.pop("orig", None)
+            db.save_page(self.cur_page["id"], chars=chars, status="pending")
+            self.load_page(self.cur_page["id"])
+            self.status.setText(f"文字已重跑（{len(chars)} 字），框没动")
+            return
+        ans = QMessageBox.question(
+            self, "字数对不上",
+            f"现有 {len(chars)} 字，新识别 {len(text)} 字。\n"
+            "字数不同就没法沿用原框了。要整页重排（文字+框）吗？")
+        if ans == QMessageBox.Yes:
+            self.redo_ocr()
+
+    def redo_boxes_only(self) -> None:
+        """只按现有文字重排字框，不调用 OCR。"""
+        if self._boxes_locked_hint():
+            return
+        if not self.cur_page:
+            return
+        groups: dict[int, list[str]] = {}
+        for c in self.chars:
+            groups.setdefault(int(c.get("line", 0)), []).append(c["t"])
+        lines = ["".join(v) for _, v in sorted(groups.items())]
+        lines = [t for t in lines if t.strip()]
+        if not lines:
+            return
+        if QMessageBox.question(self, "重跑框", "文字不动，只按现有文字重排字框。继续？") != QMessageBox.Yes:
+            return
+        try:
+            pipeline.relayout(self.cur_page["id"], lines)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "失败", str(e))
+            return
+        self.load_page(self.cur_page["id"])
+        self.status.setText("字框已按现有文字重排")
+
     def redo_ocr(self) -> None:
         if self._boxes_locked_hint():
             return
         if not self.cur_page:
             return
-        if QMessageBox.question(self, "重跑 OCR", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
+        if QMessageBox.question(self, "重跑整页", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
             return
         try:
             pipeline.redo_ocr(self.cur_page["id"])
