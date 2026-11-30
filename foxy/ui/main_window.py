@@ -1065,6 +1065,13 @@ class MainWindow(QMainWindow):
     def on_image_hover(self, idx: int) -> None:
         if 0 <= idx < len(getattr(self, "cur_positions", [])):
             self.text.set_hover(self.cur_positions[idx], 1)
+            if 0 <= idx < len(self.chars):
+                c = self.chars[idx]
+                st = {"ok": "正常", "fixed": "改过", "unknown": "待确认",
+                      "deleted": "已删", "wrong_kept": "错字保留",
+                      "figure": "图表区", "nobox": "框已删"}.get(c.get("st", "ok"), c.get("st", ""))
+                t = c.get("t") or "（空）"
+                self.status.setText(f"第 {idx + 1} 个字：{t} · {st}")
         else:
             self.text.clear_hover()
 
@@ -1315,6 +1322,7 @@ class MainWindow(QMainWindow):
     def autosave(self) -> None:
         if self.dirty and self.cur_page:
             self.save_now()
+            self.status.setText("已自动保存")
 
     def confirm_page(self) -> None:
         if not self.cur_page:
@@ -2380,6 +2388,7 @@ class MainWindow(QMainWindow):
         self.fig_list.clear()
         if not self.cur_page:
             return
+        shown = 0
         for p in db.pages_of(self.cur_page["book_id"]):
             for f in db.figures_of(p["id"]):
                 path = Path(f["path"])
@@ -2389,6 +2398,11 @@ class MainWindow(QMainWindow):
                 it.setToolTip(f"第 {p['page_no']} 页的图表")
                 it.setData(Qt.UserRole, p["id"])
                 self.fig_list.addItem(it)
+                shown += 1
+        if not shown:
+            it = QListWidgetItem("本页还没有截取过图表")
+            it.setFlags(Qt.NoItemFlags)
+            self.fig_list.addItem(it)
 
     def on_fig_click(self, item: QListWidgetItem) -> None:
         pid = item.data(Qt.UserRole)
@@ -2466,6 +2480,7 @@ class MainWindow(QMainWindow):
         self.todo_list.clear()
         if not self.cur_page:
             return
+        added = 0
         for p in db.pages_of(self.cur_page["book_id"]):
             chars = json.loads(p["chars_json"] or "[]")
             cnt = {"unknown": 0, "deleted": 0, "wrong_kept": 0, "fixed": 0}
@@ -2490,6 +2505,11 @@ class MainWindow(QMainWindow):
                 bits.append("备注")
             it = QListWidgetItem(f"{date} · " + " ".join(bits))
             it.setData(Qt.UserRole, p["id"])
+            self.todo_list.addItem(it)
+            added += 1
+        if not added:
+            it = QListWidgetItem("没有待处理项：这一本都校对完了")
+            it.setFlags(Qt.NoItemFlags)
             self.todo_list.addItem(it)
 
     def on_todo_click(self, item: QListWidgetItem) -> None:
