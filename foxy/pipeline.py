@@ -215,6 +215,31 @@ def _map_model_rows(lines: list[str], rows: list[list[tuple[int, int, int, int]]
     return boxes, ref
 
 
+def missing_cache(book_id: str) -> list[dict]:
+    """哪些页的渲染图丢了（缓存目录被清空过就会这样）。"""
+    out = []
+    for p in db.pages_of(book_id):
+        if not page_image_path(p["id"]).exists():
+            out.append(p)
+    return out
+
+
+def rebuild_cache(pid: str) -> bool:
+    """从原始照片重新渲染这一页的缓存图（不动字框、不动文字）。"""
+    page = db.load_page(pid)
+    if not page:
+        return False
+    src = page.get("image_path") or ""
+    if not src or not Path(src).exists():
+        return False
+    out = page_image_path(pid)
+    try:
+        layout.render_page(src, str(out))
+        return out.exists()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def relayout(pid: str, text_lines: list[str] | None = None) -> None:
     """只重排版面：文字、分行、字数一个都不动，只把框重新贴到行上。
 
