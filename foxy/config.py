@@ -22,8 +22,9 @@ CROP_DIR = DATA_DIR / "chars"
 CACHE_DIR = DATA_DIR / "cache"
 THUMB_DIR = DATA_DIR / "thumbs"
 FIG_DIR = DATA_DIR / "figures"
+BACKUP_DIR = DATA_DIR / "backups"
 
-for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR, FIG_DIR):
+for _p in (DATA_DIR, CROP_DIR, CACHE_DIR, THUMB_DIR, FIG_DIR, BACKUP_DIR):
     _p.mkdir(parents=True, exist_ok=True)
 
 

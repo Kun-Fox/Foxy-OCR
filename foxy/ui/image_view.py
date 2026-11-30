@@ -258,6 +258,22 @@ class ImageView(QGraphicsView):
             self.hovered.emit(-1)
         super().leaveEvent(ev)
 
+    def dragMoved(self) -> bool:
+        return bool(self._moved)
+
+    def collect_chars(self, chars: list[dict]) -> list[dict]:
+        """把场景里当前的框位置抄回字表——防止「拖了但没落库，一次重绘又弹回去」。"""
+        if len(self.rects) != len(chars):
+            return [dict(c) for c in chars]
+        out = []
+        for c, r in zip(chars, self.rects):
+            d = dict(c)
+            rr = r.rect()
+            d["x0"], d["y0"] = int(round(rr.left())), int(round(rr.top()))
+            d["x1"], d["y1"] = int(round(rr.right())), int(round(rr.bottom()))
+            out.append(d)
+        return out
+
     def mouseReleaseEvent(self, ev):
         if self._area_start is not None and self._area_item is not None:
             r = self._area_item.rect()

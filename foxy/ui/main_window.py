@@ -101,6 +101,11 @@ class MainWindow(QMainWindow):
         self.history: list[tuple[str, int]] = []
         self._undo: list[tuple[str, list[dict]]] = []
         self._redo: list[tuple[str, list[dict]]] = []
+        # 每次启动先留一份库：手工调框很贵，出事了还能退回去
+        try:
+            db.backup_db("start")
+        except Exception:  # noqa: BLE001
+            pass
         self._build_ui()
         geo = db.get_setting("geometry", "")
         if geo:
@@ -840,7 +845,8 @@ class MainWindow(QMainWindow):
                     prev = new_chars[-1] if new_chars else None
                     box = dict(prev) if prev else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
                     w = max(6, box["x1"] - box["x0"])
-                    nc = {"t": ch, "x0": box["x0"] + w, "x1": box["x0"] + 2 * w,
+                    x0 = box["x1"]
+                    nc = {"t": ch, "x0": x0, "x1": x0 + w,
                           "y0": box["y0"], "y1": box["y1"], "line": line, "st": "ok"}
                     db.add_edit(self.cur_page["id"], -1, "insert", "", ch)
                     new_chars.append(nc)
@@ -852,8 +858,12 @@ class MainWindow(QMainWindow):
         # 行号由文本换行决定，已在上面逐字维护
         want = new_text.replace("\n", "")
         if "".join(c["t"] for c in new_chars) != want:
-            # 兜底：上面按 opcode 拼出来的字和文本对不上（少见但出现过），
-            # 宁可让框退化成等宽，也不能让两边脱节。
+            # 兜底：上面按 opcode 拼出来的字和文本对不上（少见但出现过）。
+            # 这一步会动到字框，先整库备份，再重建；事后在状态栏说清楚。
+            try:
+                db.backup_db("pre-rebuild")
+            except Exception:  # noqa: BLE001
+                pass
             new_chars = self._rebuild_from_text(want, new_text)
             self.fixups = getattr(self, "fixups", 0) + 1
             log = getattr(self, "fixup_log", None)
@@ -916,6 +926,8 @@ class MainWindow(QMainWindow):
     def save_now(self) -> None:
         if not self.cur_page:
             return
+        # 先把场景里当前的框位置抄回来，再同步文本——否则拖动过但没落库的框会被重绘弹回去
+        self.chars = self.image.collect_chars(self.chars)
         self.apply_text_edit()
         db.save_page(self.cur_page["id"], chars=self.chars, lines=self.lines)
         self.cur_page = db.load_page(self.cur_page["id"])
@@ -1453,6 +1465,10 @@ class MainWindow(QMainWindow):
             self.status.setText("视图没转，不用校准")
             return
         self._snapshot()
+        try:
+            db.backup_db("pre-rotate")
+        except Exception:  # noqa: BLE001
+            pass
         # Qt 的正角是顺时针，cv2 的正角是逆时针，这里要取反
         pipeline.rotate_page(self.cur_page["id"], -a)
         self.load_page(self.cur_page["id"])
