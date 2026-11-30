@@ -16,6 +16,7 @@ TESTS = [
     "test_import_dedup.py",
     "test_import_par.py",
     "test_boxes.py",
+    "test_multi.py",
     "test_sync.py",
     "test_undo.py",
     "test_backup.py", "stress_edit.py",

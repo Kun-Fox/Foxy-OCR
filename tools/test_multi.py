@@ -1,0 +1,54 @@
+"""编辑截取：多选删框不删字、按数字切分。"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("FOXY_DATA", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "_test_multi"))
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import shutil  # noqa: E402
+
+shutil.rmtree(os.environ["FOXY_DATA"], ignore_errors=True)
+
+from foxy import db, pipeline  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+db.set_setting("welcomed", "1")
+from foxy.ui.main_window import MainWindow  # noqa: E402
+
+ok_all = True
+
+
+def check(name, cond):
+    global ok_all
+    print(("OK " if cond else "FAIL ") + name)
+    ok_all = ok_all and bool(cond)
+
+
+app = QApplication([])
+b = db.add_book("t")
+pid = pipeline.import_one(b, r"D:\小说\日记\18\18001.png", 1)
+w = MainWindow()
+w.load_page(pid)
+page = db.load_page(pid)
+n0 = len(page["chars"])
+text0 = w.text.toPlainText().replace("\n", "")
+
+w.act_multi.setChecked(True)
+check("进入多选", w.image.multi_mode)
+w.image.multi = {3, 4, 5}
+n = w.drop_multi()
+check("删掉 3 个框", n == 3)
+check("文字没少", w.text.toPlainText().replace("\n", "") == text0)
+check("这三个框标成 nobox", all(w.chars[i]["st"] == "nobox" for i in (3, 4, 5)))
+check("字数没变", len(w.chars) == n0)
+
+w.image.multi = {10}
+before = len(w.chars)
+w._split_one(10, 3)
+check("切分后多 2 个字", len(w.chars) == before + 2)
+check("新字是 ▢ 且待确认", [c["t"] for c in w.chars[11:13]] == ["▢", "▢"]
+      and all(c["st"] == "unknown" for c in w.chars[11:13]))
+check("切出来的框横向依次排开", w.chars[10]["x0"] < w.chars[11]["x0"] < w.chars[12]["x0"])
+
+print("ALL PASS" if ok_all else "FAILED")
+sys.exit(0 if ok_all else 1)

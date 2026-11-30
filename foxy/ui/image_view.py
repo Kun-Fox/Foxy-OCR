@@ -49,6 +49,10 @@ class ImageView(QGraphicsView):
         self._moved = False
         self.locked: int | None = None       # Enter 钉住的框
         self._pan: tuple[QPointF, int, int] | None = None   # 中键平移
+        self.multi_mode = False          # 编辑截取：框选多选
+        self.multi: set[int] = set()
+        self._band_start: QPointF | None = None
+        self._band_item = None
 
     # ---------------- data ----------------
     def clear(self) -> None:
@@ -179,6 +183,18 @@ class ImageView(QGraphicsView):
             self.viewport().setCursor(Qt.ClosedHandCursor)
             ev.accept()
             return
+        if ev.button() == Qt.LeftButton and self.multi_mode:
+            pos = self.mapToScene(ev.position().toPoint())
+            idx = self._hit_char(pos)
+            if idx >= 0:
+                self.multi_toggle(idx, bool(ev.modifiers() & Qt.ShiftModifier))
+                return
+            self._band_start = pos
+            pen = QPen(QColor(70, 160, 255, 240), 2)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+            self._band_item = self.scene_.addRect(QRectF(pos, pos), pen)
+            return
         if ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode):
             self._area_start = self.mapToScene(ev.position().toPoint())
             pen = QPen(QColor(255, 190, 40, 240), 2)
@@ -262,9 +278,35 @@ class ImageView(QGraphicsView):
         return -1
 
     def refresh_pens(self) -> None:
+        blue = QPen(QColor(70, 160, 255, 240), 2)
+        blue.setCosmetic(True)
         for i, item in enumerate(self.rects):
             st = item.data(1) or "ok"
+            if i in self.multi:
+                item.setPen(blue)
+                item.setVisible(True)
+                continue
             item.setPen(self._pen_for(st, i == self.current, i == self.locked))
+
+    def set_multi_mode(self, on: bool) -> None:
+        self.multi_mode = bool(on)
+        if on:
+            self.show_boxes = True
+        else:
+            self.multi.clear()
+        for i, item in enumerate(self.rects):
+            item.setVisible(self.show_boxes and not item.data(2) and item.data(1) != "nobox")
+        self.refresh_pens()
+
+    def multi_toggle(self, idx: int, remove: bool = False) -> None:
+        if remove:
+            self.multi.discard(idx)
+        else:
+            self.multi.add(idx)
+        self.refresh_pens()
+
+    def multi_indices(self) -> list[int]:
+        return sorted(i for i in self.multi if 0 <= i < len(self.rects))
 
     def mouseMoveEvent(self, ev):
         if self._pan is not None:
@@ -273,6 +315,10 @@ class ImageView(QGraphicsView):
             self.horizontalScrollBar().setValue(h0 - int(d.x()))
             self.verticalScrollBar().setValue(v0 - int(d.y()))
             ev.accept()
+            return
+        if self._band_start is not None and self._band_item is not None:
+            cur = self.mapToScene(ev.position().toPoint())
+            self._band_item.setRect(QRectF(self._band_start, cur).normalized())
             return
         if self._area_start is not None and self._area_item is not None:
             cur = self.mapToScene(ev.position().toPoint())
@@ -349,6 +395,20 @@ class ImageView(QGraphicsView):
             self._pan = None
             self.viewport().setCursor(Qt.ArrowCursor)
             ev.accept()
+            return
+        if self._band_start is not None and self._band_item is not None:
+            r = self._band_item.rect()
+            self.scene_.removeItem(self._band_item)
+            self._band_item = None
+            self._band_start = None
+            add = bool(ev.modifiers() & Qt.ShiftModifier)
+            if not add:
+                self.multi.clear()
+            for i, item in enumerate(self.rects):
+                if item.isVisible() and item.data(1) != "nobox" and item.rect().intersects(r):
+                    self.multi.add(i)
+            self.refresh_pens()
+            self.statusMessage.emit(f"框选 {len(self.multi)} 个框") if hasattr(self, "statusMessage") else None
             return
         if self._area_start is not None and self._area_item is not None:
             r = self._area_item.rect()
