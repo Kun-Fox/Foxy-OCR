@@ -247,7 +247,7 @@ class MainWindow(QMainWindow):
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
         act_del = QAction("删掉这个框", self)
         act_del.setShortcut("Del")
-        act_del.triggered.connect(self.drop_box_keep_text)
+        act_del.triggered.connect(self.del_key)
         act_markdel = QAction("标记删除", self)
         act_markdel.setShortcut("Shift+Del")
         act_markdel.triggered.connect(lambda: self.mark_status("deleted"))
@@ -413,6 +413,16 @@ class MainWindow(QMainWindow):
         m_file.addAction(self.act_merge)
 
         m_view = mb.addMenu("视图")
+        self.act_multi = QAction("编辑截取（多选）", self)
+        self.act_multi.setCheckable(True)
+        self.act_multi.setShortcut("Ctrl+E")
+        self.act_multi.toggled.connect(self.toggle_multi_mode)
+        m_view.addAction(self.act_multi)
+        self.act_split = QAction("按数字切分选中的框…", self)
+        self.act_split.setShortcut("Ctrl+Shift+N")
+        self.act_split.triggered.connect(self.split_multi)
+        m_view.addAction(self.act_split)
+        m_view.addSeparator()
         for a in (act_boxes, act_prev, act_next, act_back, act_diff):
             m_view.addAction(a)
         act_issues = QAction("问题清单…", self)
@@ -1141,9 +1151,10 @@ class MainWindow(QMainWindow):
         path = pipeline.crop_char(str(img), c, str(out))
         return Path(path) if path else None
 
-    def drop_box_keep_text(self) -> None:
+    def drop_box_keep_text(self, idx: int | None = None) -> None:
         """Del：把这个框删掉，但右边的字留着——空框/错框很常见，别连累文字。"""
-        idx = self.current_idx()
+        if idx is None:
+            idx = self.current_idx()
         if not (0 <= idx < len(self.chars)):
             return
         self._snapshot()
@@ -2203,6 +2214,62 @@ class MainWindow(QMainWindow):
             f"Python {sys.version.split()[0]} / Qt {qt_ver}",
         ]
         QMessageBox.information(self, "关于", "\n".join(lines))
+
+    def del_key(self) -> None:
+        """Del：编辑截取里删掉所有选中的框，平时只删当前框——都不动右边文字。"""
+        if self.image.multi_mode and self.image.multi_indices():
+            n = self.drop_multi()
+            self.status.setText(f"删掉 {n} 个框，文字都还在")
+            return
+        self.drop_box_keep_text(self.current_idx())
+
+    def toggle_multi_mode(self, on: bool) -> None:
+        """编辑截取：显示所有框，可框选多个一起删/切分。"""
+        self.image.set_multi_mode(on)
+        self.status.setText("编辑截取：框选多个框，Del 一起删，Ctrl+Shift+N 切分" if on else "已退出编辑截取")
+
+    def drop_multi(self) -> int:
+        idxs = self.image.multi_indices()
+        if not idxs:
+            return 0
+        self._snapshot()
+        for i in reversed(idxs):
+            self.drop_box_keep_text(i)
+        self.image.multi.clear()
+        self.image.set_multi_mode(True)
+        return len(idxs)
+
+    def split_multi(self) -> None:
+        idxs = self.image.multi_indices()
+        if not idxs:
+            QMessageBox.information(self, "切分", "先在「编辑截取」里选中要切的框。")
+            return
+        n, ok = QInputDialog.getInt(self, "切分", "把这个框切成几个？", 2, 2, 12)
+        if not ok:
+            return
+        self._snapshot()
+        for i in reversed(idxs):
+            self._split_one(i, n)
+        self.image.multi.clear()
+        self.image.set_multi_mode(True)
+        self.status.setText(f"已切分 {len(idxs)} 个框，每框 {n} 份；右侧多出来的字是 ▢，需要你填")
+
+    def _split_one(self, idx: int, n: int) -> None:
+        c = self.chars[idx]
+        x0, x1 = c["x0"], c["x1"]
+        w = max(4, (x1 - x0) // n)
+        parts = []
+        for k in range(n):
+            d = dict(c)
+            d["x0"] = x0 + k * w
+            d["x1"] = (x0 + (k + 1) * w) if k < n - 1 else x1
+            if k:
+                d["t"] = "▢"
+                d["st"] = "unknown"
+                d.pop("orig", None)
+                d.pop("punct", None)
+            parts.append(d)
+        self.chars[idx:idx + 1] = parts
 
     def show_library_window(self) -> None:
         """字库是独立窗口：按拼音排序、能删、双击跳回原页。"""
