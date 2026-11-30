@@ -516,6 +516,7 @@ class MainWindow(QMainWindow):
         self.image.areaSelected.connect(self.on_area)
         self.image.boxCreated.connect(self.on_box_created)
         self.image.hovered.connect(self.on_image_hover)
+        self.image.boxesMoved.connect(self.on_boxes_moved)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.image)
@@ -970,12 +971,12 @@ class MainWindow(QMainWindow):
                         out.append(nc)
                 continue
             if tag == "insert":
-                for off in range(j1, j2):
+                for k in range(j1, j2):
                     prev = out[-1] if out else None
                     nxt = old_chars[i1] if i1 < len(old_chars) else None
                     box = fresh_box(prev, nxt)
                     nc = dict(box)
-                    nc.update({"t": new_flat[off], "line": lines[off], "st": "ok"})
+                    nc.update({"t": new_flat[k], "line": lines[k], "st": "ok"})
                     db.add_edit(self.cur_page["id"], -1, "insert", "", nc["t"])
                     out.append(nc)
                 continue
@@ -986,13 +987,10 @@ class MainWindow(QMainWindow):
 
         got = "".join(c["t"] for c in out)
         if got != new_flat:
-            # 映射没对上时，一个框都不动，只提示：宁可留着旧框，也不重排。
-            self.status.setText("文本和字框没对上，这一处先没落库（框保持原样）")
-            self.chars = old_chars
-            text, positions, self.line_starts = build_text(self.chars)
-            self.cur_positions = positions
-            self.image.set_chars(self.chars)
-            return
+            # 映射没对上（整段粘贴最常见）：文字照收，框只按「行」重铺，
+            # 绝不整页重排，也绝不动别的行。
+            out = self._redistribute_by_lines(new_flat, lines, old_chars)
+            self.status.setText("整段改动：文字已接收，框按行重新铺开")
 
         self.chars = out
         text, positions, self.line_starts = build_text(self.chars)
@@ -1805,10 +1803,69 @@ class MainWindow(QMainWindow):
     def toggle_boxes(self, on: bool) -> None:
         self.image.toggle_boxes(on)
 
+    def _redistribute_by_lines(self, flat: str, lines: list[int],
+                               old_chars: list[dict]) -> list[dict]:
+        """整段粘贴时用：每个字留在它所属的那一行里，横向按行宽均分。"""
+        rows = self.lines or []
+        # 行 -> 该行的左右边界与上下边界（没有行框就用整页）
+        bounds = []
+        for i in range(max(lines) + 1 if lines else 1):
+            if i < len(rows):
+                r = rows[i]
+                bounds.append((r["x0"], r["y0"], r["x1"], r["y1"]))
+            else:
+                w = max(1, self.image.pix_item.pixmap().width())
+                h = max(1, self.image.pix_item.pixmap().height())
+                bounds.append((0, 0, w, h))
+        by_line: dict[int, list[int]] = {}
+        for k, ln in enumerate(lines):
+            by_line.setdefault(ln, []).append(k)
+        out: list[dict] = []
+        for ln, idxs in sorted(by_line.items()):
+            x0, y0, x1, y1 = bounds[ln]
+            w = (x1 - x0) / max(1, len(idxs))
+            for n, k in enumerate(idxs):
+                out.append({"t": flat[k], "line": ln, "x0": int(x0 + n * w),
+                            "x1": int(x0 + (n + 1) * w - 1),
+                            "y0": int(y0), "y1": int(y1), "st": "ok"})
+        return out
+
+    def on_boxes_moved(self) -> None:
+        """多选整组拖动结束后落库——不然重绘一次又弹回去。"""
+        self.chars = self.image.collect_chars(self.chars)
+        self.dirty = True
+        self._update_lock_label(self.current_book_id()) if self.current_book_id() else None
+        self.status.setText("已移动选中的框（Ctrl+Z 可撤销）")
+
+    def align_multi(self) -> None:
+        """把选中的框排到同一条水平线上（取它们中心 y 的中位数）。"""
+        sel = sorted(self.image.multi)
+        if len(sel) < 2:
+            return
+        self._snapshot()
+        self._save_box_sidecar("pre-align")
+        cys = sorted((self.chars[i]["y0"] + self.chars[i]["y1"]) / 2 for i in sel)
+        cy = cys[len(cys) // 2]
+        for i in sel:
+            c = self.chars[i]
+            h = c["y1"] - c["y0"]
+            c["y0"], c["y1"] = int(cy - h / 2), int(cy + h / 2)
+        self.image.set_chars(self.chars)
+        self.image.multi = set(sel)
+        self.image.refresh_pens()
+        self.dirty = True
+        self.save_now()
+        self.status.setText(f"已把 {len(sel)} 个框排到 y≈{int(cy)}")
+
     def on_image_context(self, idx: int, gpos) -> None:
         if not self.cur_page:
             return
         m = QMenu(self)
+        sel = sorted(self.image.multi)
+        if len(sel) > 1:
+            m.addAction(f"把选中的 {len(sel)} 个框排齐（同一水平线）", self.align_multi)
+            m.addAction(f"删除选中的 {len(sel)} 个框（保留文字）", self.drop_multi)
+            m.addSeparator()
         if 0 <= idx < len(self.chars):
             m.addAction("改这个字…", lambda: self.edit_char_at(idx))
             m.addSeparator()

@@ -22,13 +22,14 @@ class ImageView(QGraphicsView):
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
     boxCreated = Signal(int, int, int, int)   # 手动画的新字框
+    boxesMoved = Signal()                     # 多选整组拖动结束
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scene_ = QGraphicsScene(self)
         self.setScene(self.scene_)
         self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setDragMode(QGraphicsView.NoDrag)   # 左键只管选/拖框，平移用中键
         # 拖框时如果把更新模式设成最小区域，旧位置会留下一条残影（用户报的「留一道痕」）
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         self.setCacheMode(QGraphicsView.CacheNone)
@@ -57,6 +58,7 @@ class ImageView(QGraphicsView):
         self.multi: set[int] = set()
         self._band_start: QPointF | None = None
         self._band_item = None
+        self._group: tuple[QPointF, list[tuple[int, QRectF]]] | None = None
 
     # ---------------- data ----------------
     def clear(self) -> None:
@@ -195,6 +197,11 @@ class ImageView(QGraphicsView):
             pos = self.mapToScene(ev.position().toPoint())
             idx = self._hit_char(pos)
             if idx >= 0:
+                if idx in self.multi and not (ev.modifiers() & Qt.ShiftModifier):
+                    # 点在已选中的框上 = 整组一起挪
+                    self._group = (pos, [(i, QRectF(self.rects[i].rect())) for i in sorted(self.multi)])
+                    self._moved = False
+                    return
                 self.multi_toggle(idx, bool(ev.modifiers() & Qt.ShiftModifier))
                 return
             self._band_start = pos
@@ -328,6 +335,21 @@ class ImageView(QGraphicsView):
             self.horizontalScrollBar().setValue(h0 - int(d.x()))
             self.verticalScrollBar().setValue(v0 - int(d.y()))
             ev.accept()
+            return
+        if self._group is not None:
+            origin, items = self._group
+            cur = self.mapToScene(ev.position().toPoint())
+            d = cur - origin
+            if abs(d.x()) > 1 or abs(d.y()) > 1:
+                self._moved = True
+            for i, r0 in items:
+                self.rects[i].setRect(r0.translated(d.x(), d.y()))
+            self.viewport().update()
+            return
+        if self._group is not None:
+            self._group = None
+            if self._moved:
+                self.boxesMoved.emit()
             return
         if self._band_start is not None and self._band_item is not None:
             cur = self.mapToScene(ev.position().toPoint())

@@ -220,7 +220,15 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
     page = db.load_page(pid)
     if not page:
         return
-    img = layout.imread_gray(str(page_image_path(pid)))
+    cache = page_image_path(pid)
+    if not Path(cache).exists():
+        # 缓存渲染图可能被清掉（清理/换机/误删），从原图重新渲染一份，
+        # 别让「重跑框」直接抛 FileNotFoundError。
+        src = page.get("image_path") or ""
+        if not src or not Path(src).exists():
+            raise RuntimeError("这一页的渲染图和原图都找不到了，没法重跑框")
+        layout.render_page(str(src), str(cache))
+    img = layout.imread_gray(str(cache))
     stored = page.get("lines") or []
     if text_lines is not None:
         lines = [t for t in text_lines if t]
