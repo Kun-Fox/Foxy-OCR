@@ -6,6 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TESTS = [
+    "test_del_focus.py",
     "test_similar.py",
     "test_issues.py",
     "test_azfit.py",

@@ -261,6 +261,7 @@ class MainWindow(QMainWindow):
         act_unknown.setShortcut("Ctrl+U")
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
         act_del = QAction("删掉这个框", self)
+        self.act_del = act_del
         act_del.setShortcut("Del")
         # 只在图片区生效：焦点在右边文本框时，Del 应该老实删字，不能偷偷删框
         act_del.setShortcutContext(Qt.WidgetWithChildrenShortcut)
@@ -500,6 +501,10 @@ class MainWindow(QMainWindow):
         self.tree.customContextMenuRequested.connect(self.on_tree_menu)
 
         self.image = ImageView()
+        # Del 只挂在图片区：焦点在右边文本框时，Del 应该交给文本框正常删字
+        self.image.setFocusPolicy(Qt.StrongFocus)
+        self.image.addAction(self.act_del)
+        self.act_del.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.text = TextPane()
         self.image.charClicked.connect(self.on_image_char)
         self.text.cursorMoved.connect(self.on_text_cursor)
