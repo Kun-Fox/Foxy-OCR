@@ -236,6 +236,9 @@ class MainWindow(QMainWindow):
         act_rebox = QAction("重跑框", self)
         act_rebox.setToolTip("只按现有文字重排字框，不调用 OCR")
         act_rebox.triggered.connect(self.redo_boxes_only)
+        act_charmodel = QAction("用字框模型重排…", self)
+        act_charmodel.setToolTip("选一个自己训练的 YOLO 字框模型，用它重排本页字框（文字不动）")
+        act_charmodel.triggered.connect(self.pick_char_model)
         act_confirm = QAction("确认本页", self)
         act_confirm.setShortcut("Ctrl+Enter")
         act_confirm.triggered.connect(self.confirm_page)
@@ -349,6 +352,7 @@ class MainWindow(QMainWindow):
         m_page = mb.addMenu("页面")
         m_page.addAction(act_redo)
         m_page.addAction(act_rebox)
+        m_page.addAction(act_charmodel)
         for a in (act_confirm, act_redo, act_note, act_lock, act_edit, act_addbox):
             m_page.addAction(a)
         act_auto_next = QAction("确认后自动翻到下一张未确认", self)
@@ -2286,6 +2290,20 @@ class MainWindow(QMainWindow):
             "字数不同就没法沿用原框了。要整页重排（文字+框）吗？")
         if ans == QMessageBox.Yes:
             self.redo_ocr()
+
+    def pick_char_model(self) -> None:
+        """选一个训练好的字框模型，存进设置，然后用它重排当前页。"""
+        cur = db.get_setting("char_model", "")
+        path, _ = QFileDialog.getOpenFileName(self, "选字框模型（best.pt）",
+                                              str(Path(cur).parent) if cur else "",
+                                              "PyTorch 模型 (*.pt);;所有文件 (*)")
+        if not path:
+            return
+        db.set_setting("char_model", path)
+        self.status.setText(f"字框模型：{Path(path).name}")
+        if QMessageBox.question(self, "用字框模型重排",
+                                "现在就用这个模型重排当前页？文字不会动。") == QMessageBox.Yes:
+            self.redo_boxes_only()
 
     def redo_boxes_only(self) -> None:
         """只按现有文字重排字框，不调用 OCR。"""

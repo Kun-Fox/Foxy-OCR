@@ -194,6 +194,27 @@ def _split_text_by_widths(text: str, widths: list[float]) -> list[str]:
     return out
 
 
+def _map_model_rows(lines: list[str], rows: list[list[tuple[int, int, int, int]]]):
+    """把模型给的字框按行配给现有文字：数量对得上就逐字用，对不上就只借横向锚点。
+
+    文字永远来自 lines，模型只提供“框在哪”，不会动一个字。
+    """
+    if not rows or len(rows) != len(lines):
+        return None, None
+    boxes = []
+    ref = []
+    for txt, row in zip(lines, rows):
+        x0 = min(b[0] for b in row); y0 = min(b[1] for b in row)
+        x1 = max(b[2] for b in row); y1 = max(b[3] for b in row)
+        boxes.append((int(x0), int(y0), int(x1), int(y1)))
+        entry = {"y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "chars": []}
+        if len(row) == len(txt):
+            entry["chars"] = [(ch, (int(b[0]), int(b[1]), int(b[2]), int(b[3])))
+                              for ch, b in zip(txt, row)]
+        ref.append(entry)
+    return boxes, ref
+
+
 def relayout(pid: str, text_lines: list[str] | None = None) -> None:
     """按现有文字重排字框，绝不改字。"""
     page = db.load_page(pid)
@@ -219,6 +240,18 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
         return
     whole = "".join(lines)
     ref_boxes = None
+    ref_chars = None
+    model = db.get_setting("char_model", "")
+    if model and chardet.available(model):
+        boxes = chardet.char_boxes(str(page_image_path(pid)), model)
+        if boxes:
+            rows = chardet.group_lines(boxes)
+            ref_boxes, ref_chars = _map_model_rows(lines, rows)
+            if ref_boxes:
+                page_new = layout.split_page(img, str(page_image_path(pid)), True, lines,
+                                             ref_boxes=ref_boxes, ref_chars=ref_chars)
+                save_layout(pid, page_new, engine="char-model", date=page.get("date") or "")
+                return
     # 有检测模型时行框以检测为准，再把整段文字按行宽比例分回去。
     # 这样即使这一页原来的行结构被弄坏了，也只靠文字就能重建，不用再 OCR。
     if db.get_setting("det_boxes", "1") == "1":
