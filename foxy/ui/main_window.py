@@ -693,6 +693,12 @@ class MainWindow(QMainWindow):
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(4, 4, 4, 4)
+        self.tree_filter = QLineEdit()
+        self.tree_filter.setPlaceholderText("筛选：日期 / 备注 / 页号（回车生效）")
+        self.tree_filter.setClearButtonEnabled(True)
+        self.tree_filter.returnPressed.connect(self.reload_tree)
+        self.tree_filter.textChanged.connect(self._on_filter_changed)
+        ll.addWidget(self.tree_filter)
         ll.addWidget(self.tree)
 
         main = QSplitter(Qt.Horizontal)
@@ -808,6 +814,23 @@ class MainWindow(QMainWindow):
         self._icons[key] = canvas
         return canvas
 
+    def _on_filter_changed(self, _text: str) -> None:
+        if not hasattr(self, "_filter_timer"):
+            self._filter_timer = QTimer(self)
+            self._filter_timer.setSingleShot(True)
+            self._filter_timer.timeout.connect(self.reload_tree)
+        self._filter_timer.start(280)
+
+    def _filter_hit(self, p) -> bool:
+        q = (self.tree_filter.text() or "").strip()
+        if not q:
+            return True
+        norm = lambda t: t.replace("-", "").replace(".", "").replace("/", "")  # noqa: E731
+        qq = norm(q).lower()
+        hay = [str(p["page_no"]), norm(p["date"] or ""), (p["note"] or "").lower(),
+               norm(p["date"] or "")[-4:]]
+        return any(qq in h.lower() for h in hay)
+
     def reload_tree(self) -> None:
         self._update_lock_label()
         self.tree.blockSignals(True)
@@ -835,6 +858,8 @@ class MainWindow(QMainWindow):
             it.setData(0, Qt.UserRole, ("book", b["id"]))
             gi.addChild(it)
             for p in db.pages_of(b["id"]):
+                if not self._filter_hit(p):
+                    continue
                 mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
                 if p["star"]:
                     mark = "★" + mark.strip() + " " if mark.strip() else "★ "
@@ -853,6 +878,13 @@ class MainWindow(QMainWindow):
                 elif p["status"] == "special":
                     ch.setForeground(0, QColor(240, 180, 90))
                 it.addChild(ch)
+            if self.tree_filter.text().strip() and it.childCount() == 0:
+                gi.removeChild(it)  # 这本书没有命中的页，筛选时整本不显示
+        if self.tree_filter.text().strip():
+            for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
+                g = self.tree.topLevelItem(i)
+                if g.childCount() == 0:
+                    self.tree.takeTopLevelItem(i)
         self.tree.expandAll()
         self.tree.blockSignals(False)
 
@@ -2410,11 +2442,28 @@ class MainWindow(QMainWindow):
             self.jump_to(pid)
 
     # ---------------- 导出 ----------------
+    def _export_precheck(self, book_id: str) -> bool:
+        """导出前数一下待确认的字；有就提醒一次，别把半成品当成品发出去。"""
+        left = 0
+        for p in db.pages_of(book_id):
+            for c in json.loads(p["chars_json"] or "[]"):
+                if c.get("st") == "unknown":
+                    left += 1
+        if left <= 0 or not self.isVisible():
+            return True
+        r = QMessageBox.question(
+            self, "还有没确认的字",
+            f"这一本还有 {left} 个字标着「无法确认」，导出的文本里会是 ▢。\n仍要导出吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        return r == QMessageBox.Yes
+
     def export_markdown(self) -> None:
         if not self.cur_page:
             return
         from .. import export
         book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
+        if not self._export_precheck(book["id"]):
+            return
         path, _ = QFileDialog.getSaveFileName(self, "导出 Markdown", f"{book['title']}.md", "Markdown (*.md)")
         if not path:
             return
@@ -2450,6 +2499,8 @@ class MainWindow(QMainWindow):
             return
         from .. import export
         book = db.one("SELECT * FROM books WHERE id=?", (self.cur_page["book_id"],))
+        if not self._export_precheck(book["id"]):
+            return
         path, _ = QFileDialog.getSaveFileName(self, "导出 Word", f"{book['title']}.docx", "Word (*.docx)")
         if not path:
             return
