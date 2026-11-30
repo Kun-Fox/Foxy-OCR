@@ -173,3 +173,70 @@ def fit_count(boxes: list[tuple[int, int, int, int]], n: int) -> list[tuple[int,
         mid = (y0 + y1) // 2
         boxes[i:i + 1] = [(x0, y0, x1, mid), (x0, mid, x1, y1)]
     return boxes
+
+def _line_text(ln: dict) -> str:
+    return "".join(c[0] for c in ln.get("chars") or [])
+
+
+def match_lines(ocr_lines: list[str], az_lines: list[dict]) -> list[list[int]] | None:
+    """按文字相似度把 Azure 行对到识别行上——不能按序号对。
+
+    实测第 1 页：Azure 把「Date: … Page:」拆成两行，于是它比识别结果多一行，
+    按序号对会让后面所有行整体错开一行，框全压到上一行去。
+    这里做一次 DP：能对上就 1:1（代价 = 1 - 相似度），对不上就跳过某一边。
+    """
+    if not ocr_lines or not az_lines:
+        return None
+    n, m = len(ocr_lines), len(az_lines)
+    skip = 0.55
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+    back = [[None] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        dp[i][0] = dp[i - 1][0] + skip
+        back[i][0] = "up"
+    for j in range(1, m + 1):
+        dp[0][j] = dp[0][j - 1] + skip
+        back[0][j] = "left"
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            from difflib import SequenceMatcher
+            r = SequenceMatcher(None, ocr_lines[i - 1], _line_text(az_lines[j - 1])).ratio()
+            # 完全不像就别硬配（否则会挑到随便一行），让 DP 去跳过
+            match = dp[i - 1][j - 1] + ((1.0 - r) if r >= 0.2 else 9.0)
+            up = dp[i - 1][j] + skip
+            left = dp[i][j - 1] + skip
+            best, op = match, "match"
+            if up < best:
+                best, op = up, "up"
+            if left < best:
+                best, op = left, "left"
+            dp[i][j], back[i][j] = best, op
+    groups: list[list[int]] = [[] for _ in range(n)]
+    i, j = n, m
+    while i > 0 or j > 0:
+        op = back[i][j] if (i > 0 or j > 0) else None
+        if op == "match":
+            groups[i - 1] = [j - 1]
+            i, j = i - 1, j - 1
+        elif op == "up":
+            i -= 1
+        elif op == "left":
+            j -= 1
+        else:
+            break
+    hit = sum(1 for g in groups if g)
+    if hit < 0.7 * n:
+        return None
+    return groups
+
+
+def merge_groups(az_lines: list[dict], groups: list[list[int]]) -> list[dict]:
+    """把每组里的 Azure 字框按 x 排序拼成一行。"""
+    out = []
+    for g in groups:
+        chars: list[tuple] = []
+        for k in g:
+            chars.extend(az_lines[k].get("chars") or [])
+        chars.sort(key=lambda c: c[1][0])
+        out.append({"chars": chars})
+    return out

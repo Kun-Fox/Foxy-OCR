@@ -51,7 +51,14 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
                 warn = f"可能漏行：Azure 切出 {len(lines_az)} 行，识别只出 {len(lines)} 行"
             # 行数常差一两行：先把 Azure 的行合并/劈开对齐，逐字框也跟着合并
             if len(lines_az) != len(lines):
-                if abs(len(lines_az) - len(lines)) <= max(3, len(lines) // 4):
+                # 先按文字相似度对（Azure 偶尔把页眉拆成两行，按序号对会整体错一行）
+                groups = azlayout.match_lines(lines, lines_az)
+                if groups and all(groups):
+                    lines_az = azlayout.merge_groups(lines_az, groups)
+                elif groups:
+                    # 有识别行没对上（通常是被截断的短行），整页退回均分更稳
+                    lines_az = None
+                elif abs(len(lines_az) - len(lines)) <= max(3, len(lines) // 4):
                     lines_az = azlayout.fit_lines(lines_az, len(lines))
                 else:
                     lines_az = None
