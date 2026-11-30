@@ -10,6 +10,7 @@ TESTS = [
     "test_issues.py",
     "test_azfit.py",
     "test_align.py",
+    "test_charmodel.py",
     "test_en.py",
     "test_locks.py",
     "test_rotate.py",
