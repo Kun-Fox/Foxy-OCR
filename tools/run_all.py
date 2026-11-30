@@ -9,6 +9,8 @@ TESTS = [
     "test_similar.py",
     "test_issues.py",
     "test_azfit.py",
+    "test_rotate.py",
+    "test_rebox.py",
     "test_export.py",
     "test_export_fig.py",
     "test_import_dedup.py",

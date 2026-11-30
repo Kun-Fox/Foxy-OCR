@@ -125,6 +125,51 @@ def redo_ocr(pid: str, progress=None) -> None:
     save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
 
 
+def rotate_page(pid: str, deg: float) -> None:
+    """把当前页整体旋转 deg 度并把角度“烘焙”进图片，字框一起转。
+
+    眼睛看到的旋转只是视图变换，导出的裁图不会跟着转；校准水平要把角度落到图上。
+    """
+    page = db.load_page(pid)
+    if not page or abs(deg) < 1e-6:
+        return
+    path = page_image_path(pid)
+    img = layout.imread_color(str(path))
+    h, w = img.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    cos, sin = abs(M[0, 0]), abs(M[0, 1])
+    nw, nh = int(h * sin + w * cos + 0.5), int(h * cos + w * sin + 0.5)
+    M[0, 2] += nw / 2 - w / 2
+    M[1, 2] += nh / 2 - h / 2
+    out = cv2.warpAffine(img, M, (nw, nh), flags=cv2.INTER_CUBIC,
+                         borderMode=cv2.BORDER_REPLICATE)
+    cv2.imwrite(str(path), out, [cv2.IMWRITE_JPEG_QUALITY, 92])
+
+    def rot(x: float, y: float) -> tuple[float, float]:
+        v = M @ np.array([x, y, 1.0])
+        return float(v[0]), float(v[1])
+
+    def bbox(x0, y0, x1, y1):
+        pts = [rot(x0, y0), rot(x1, y0), rot(x0, y1), rot(x1, y1)]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
+
+    chars = []
+    for c in page["chars"]:
+        cc = dict(c)
+        x0, y0, x1, y1 = bbox(c["x0"], c["y0"], c["x1"], c["y1"])
+        cc.update(x0=x0, y0=y0, x1=x1, y1=y1)
+        chars.append(cc)
+    lines = []
+    for ln in page["lines"]:
+        ll = dict(ln)
+        x0, y0, x1, y1 = bbox(ln["x0"], ln["y0"], ln["x1"], ln["y1"])
+        ll.update(x0=x0, y0=y0, x1=x1, y1=y1)
+        lines.append(ll)
+    db.save_page(pid, chars=chars, lines=lines)
+
+
 def crop_char(image_path: str, ch: dict, out_path: str, pad: int = 4) -> str:
     """裁一个字存成 png；页图不在（缓存被删/拷库没带图）时返回空串，让调用方自己决定怎么办。"""
     try:

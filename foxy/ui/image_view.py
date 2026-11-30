@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
-from PySide6.QtGui import QPixmap, QPen, QColor, QBrush, QPainter, QImage
+from PySide6.QtGui import QPixmap, QPen, QColor, QBrush, QPainter, QImage, QTransform
 from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 
 STATUS_COLOR = {
@@ -44,6 +44,9 @@ class ImageView(QGraphicsView):
         self.add_mode = False
         self._area_start: QPointF | None = None
         self._area_item: QGraphicsRectItem | None = None
+        self._angle = 0.0                 # 只记旋转角，配合“校准水平”用
+        self._pressed: tuple[int, QPointF, QRectF] | None = None
+        self._moved = False
 
     # ---------------- data ----------------
     def clear(self) -> None:
@@ -121,19 +124,35 @@ class ImageView(QGraphicsView):
         return self.show_boxes
 
     # ---------------- view ----------------
+    def wheelEvent(self, ev):
+        # 滚轮直接缩放（照片看得清才点得准）；Shift+滚轮留给横向滚动
+        if ev.modifiers() & Qt.ShiftModifier:
+            super().wheelEvent(ev)
+            return
+        f = 1.15 if ev.angleDelta().y() > 0 else 1 / 1.15
+        self.scale(f, f)
+
+    def rotate_by(self, deg: float) -> float:
+        self.rotate(deg)
+        self._angle = (self._angle + deg) % 360
+        return self._angle
+
+    def angle(self) -> float:
+        """当前视图相对原图的旋转角（度，顺时针为正）。"""
+        a = self._angle % 360
+        return a - 360 if a > 180 else a
+
+    def reset_rotation(self) -> None:
+        m = self.transform()
+        s = (m.m11() ** 2 + m.m12() ** 2) ** 0.5 or 1.0
+        self.setTransform(QTransform().scale(s, s))
+        self._angle = 0.0
+
     def fit_width(self) -> None:
         if self.pix_item:
+            self.reset_rotation()
             self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
             self.scale(0.98, 0.98)
-
-    def wheelEvent(self, ev):
-        if ev.modifiers() & Qt.ControlModifier:
-            f = 1.15 if ev.angleDelta().y() > 0 else 1 / 1.15
-            self.scale(f, f)
-        else:
-            super().wheelEvent(ev)
-
-    # ---------------- interaction ----------------
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode):
             self._area_start = self.mapToScene(ev.position().toPoint())
@@ -147,19 +166,16 @@ class ImageView(QGraphicsView):
             idx = self._hit_char(pos)
             if idx >= 0:
                 item = self.rects[idx]
-                if self.edit_mode:
-                    if idx == self.current:
-                        edge = self._edge_at(item, pos)
-                        if edge is not None:
-                            self._resize = (idx, edge)
-                            self._drag_origin = pos
-                            self._orig_rect = item.rect()
-                            return
-                    self._move = (idx, pos, item.rect())
-                    self.select(idx)
-                    return
+                # 框一直可拖可缩放：靠边就是缩放，中间就是挪动，原地松手才算点击
+                edge = self._edge_at(item, pos)
                 self.select(idx)
-                self.charClicked.emit(idx)
+                if edge is not None:
+                    self._resize = (idx, edge)
+                    self._drag_origin = pos
+                    self._orig_rect = item.rect()
+                else:
+                    self._pressed = (idx, pos, item.rect())
+                self._moved = False
                 return
         super().mousePressEvent(ev)
 
@@ -196,6 +212,8 @@ class ImageView(QGraphicsView):
             idx, edge = self._resize
             pos = self.mapToScene(ev.position().toPoint())
             d = pos - self._drag_origin
+            if abs(d.x()) > 1 or abs(d.y()) > 1:
+                self._moved = True
             r = QRectF(self._orig_rect)
             if edge & 1:
                 r.setLeft(r.left() + d.x())
@@ -213,7 +231,18 @@ class ImageView(QGraphicsView):
             return
         if self._move:
             idx, origin, rect0 = self._move
-            d = self.mapToScene(ev.position().toPoint()) - origin
+            pos = self.mapToScene(ev.position().toPoint())
+            d = pos - origin
+            if abs(d.x()) > 1 or abs(d.y()) > 1:
+                self._moved = True
+            self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
+            return
+        if self._pressed:
+            idx, origin, rect0 = self._pressed
+            pos = self.mapToScene(ev.position().toPoint())
+            d = pos - origin
+            if abs(d.x()) > 1 or abs(d.y()) > 1:
+                self._moved = True
             self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
             return
         item = self.itemAt(ev.position().toPoint())
@@ -245,6 +274,16 @@ class ImageView(QGraphicsView):
             self._resize = None
             self.boxChanged.emit(idx, int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
             return
+        if self._pressed:
+            idx, _, rect0 = self._pressed
+            r = self.rects[idx].rect()
+            self._pressed = None
+            if self._moved:
+                self.boxChanged.emit(idx, int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
+            else:
+                self.rects[idx].setRect(rect0)
+                self.charClicked.emit(idx)
+            return
         if self._move:
             idx, _, _ = self._move
             r = self.rects[idx].rect()
@@ -256,6 +295,9 @@ class ImageView(QGraphicsView):
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.pos())
         idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1
+        if idx < 0:
+            # 框隐藏时也能右键：按位置找一个最近的字框
+            idx = self._hit_char(self.mapToScene(ev.pos()))
         if idx >= 0:
             self.select(idx)
         self.contextRequested.emit(idx, ev.globalPos())
