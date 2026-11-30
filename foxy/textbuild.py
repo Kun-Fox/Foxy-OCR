@@ -81,7 +81,9 @@ def build_paragraphs(chars: list[dict]) -> list[str]:
         prev, cur = lines[i - 1], lines[i]
         indent = cur[0].get("x0", 0)
         prev_end = prev[-1].get("x1", 0)
-        new_para = indent > min_indent + 1.4 * cw or prev_end < right_edge - 1.6 * cw
+        # 手写日记里，只有「缩进」才是新段落的可靠信号：一行没写到纸右边、
+        # 或者句号收尾，往往只是换行，不是分段。
+        new_para = indent > min_indent + 1.6 * cw
         text = "".join(c["t"] for c in cur)
         if new_para:
             paras.append([text])

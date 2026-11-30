@@ -808,6 +808,8 @@ class MainWindow(QMainWindow):
         if new_text == old_text:
             return
         self._snapshot()
+        # 记住第一个框的位置，用来给「新字」找地方，别掉到页面左上角
+        self._seed_box = dict(self.chars[0]) if self.chars else getattr(self, "_seed_box", None)
         sm = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
         new_chars: list[dict] = []
         line = 0
@@ -852,9 +854,9 @@ class MainWindow(QMainWindow):
                         line += 1
                         continue
                     prev = new_chars[-1] if new_chars else None
-                    box = dict(prev) if prev else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
+                    box = dict(prev) if prev else self._fallback_box()
                     w = max(6, box["x1"] - box["x0"])
-                    x0 = box["x1"]
+                    x0 = box["x1"] if prev else box["x0"]
                     nc = {"t": ch, "x0": x0, "x1": x0 + w,
                           "y0": box["y0"], "y1": box["y1"], "line": line, "st": "ok"}
                     db.add_edit(self.cur_page["id"], -1, "insert", "", ch)
@@ -900,6 +902,7 @@ class MainWindow(QMainWindow):
                 continue
             lines.append(line)
         out: list[dict] = []
+        self._seed_box = dict(self.chars[0]) if self.chars else None
         sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
@@ -925,12 +928,29 @@ class MainWindow(QMainWindow):
                     out.append(self._new_box(out, new[nk], lines[nk]))
         return out
 
-    @staticmethod
-    def _new_box(out: list[dict], ch: str, line: int) -> dict:
-        prev = out[-1] if out else {"x0": 0, "y0": 0, "x1": 10, "y1": 10}
-        w = max(6, prev["x1"] - prev["x0"])
-        return {"t": ch, "x0": prev["x0"] + w, "x1": prev["x0"] + 2 * w,
-                "y0": prev["y0"], "y1": prev["y1"], "line": line, "st": "ok"}
+    def _fallback_box(self) -> dict:
+        """没有邻居可参照时，新框别落在页面左上角（(0,0) 会堆成一列小框）。"""
+        seed = getattr(self, "_seed_box", None)
+        if seed:
+            return dict(seed)
+        w = self.image.pix_item.pixmap().width() if hasattr(self.image, "pix_item") else 3024
+        return {"x0": int(w * 0.15), "y0": int(w * 0.10),
+                "x1": int(w * 0.15) + 120, "y1": int(w * 0.10) + 120}
+
+    def _new_box(self, out: list[dict], ch: str, line: int) -> dict:
+        if out:
+            base = out[-1]
+            x0 = base["x1"]
+        elif getattr(self, "_seed_box", None):
+            base = self._seed_box
+            x0 = base["x0"]
+        else:
+            base = {"x0": 60, "y0": 60, "x1": 140, "y1": 140}
+            x0 = base["x0"]
+        w = max(6, int(base["x1"] - base["x0"]))
+        h = max(6, int(base.get("y1", base["y0"] + 60) - base["y0"]))
+        return {"t": ch, "x0": int(x0), "x1": int(x0 + w),
+                "y0": int(base["y0"]), "y1": int(base["y0"] + h), "line": line, "st": "ok"}
 
     def save_now(self) -> None:
         if not self.cur_page:
