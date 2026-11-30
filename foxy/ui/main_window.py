@@ -837,7 +837,7 @@ class MainWindow(QMainWindow):
                     c = dict(self.chars[ci])
                     nt = new_text[new_k]
                     if nt != c["t"]:
-                        c["st"] = "punct" if c.get("st") == "punct" else "fixed"
+                        c["st"] = "fixed"
                         c["orig"] = c.get("orig") or c["t"]
                         db.add_edit(self.cur_page["id"], ci, "fix", c["t"], nt)
                         if self.act_autolib.isChecked():
@@ -913,7 +913,7 @@ class MainWindow(QMainWindow):
                     if ok_ < i2 and nk < j2:
                         c = dict(self.chars[ok_])
                         if c["t"] != new[nk]:
-                            c["st"] = "punct" if c.get("st") == "punct" else "fixed"
+                            c["st"] = "fixed"
                             c["orig"] = c.get("orig") or c["t"]
                             c["t"] = new[nk]
                         c["line"] = lines[nk]
@@ -1141,7 +1141,7 @@ class MainWindow(QMainWindow):
         if not (0 <= idx < len(self.chars)):
             return
         c0 = self.chars[idx]
-        if c0.get("st") in ("punct", "nobox"):
+        if c0.get("punct") or c0.get("st") == "nobox":
             self.status.setText("标点/已删框不参与标注")
             return
         self._snapshot()
@@ -1528,7 +1528,7 @@ class MainWindow(QMainWindow):
         self._snapshot()
         if text != old:
             c["orig"] = c.get("orig") or old
-            c["st"] = "punct" if c.get("st") == "punct" else "fixed"
+            c["st"] = "fixed"
             db.add_edit(self.cur_page["id"], idx, "fix", old, text)
         c["t"] = text
         self._resync_text()
@@ -1679,7 +1679,7 @@ class MainWindow(QMainWindow):
         a["t"], b["t"] = tb, ta
         for c, before, after in ((a, tb, ta), (b, ta, tb)):
             if before != after:
-                c["st"] = "punct" if c.get("st") == "punct" else "fixed"
+                c["st"] = "fixed"
                 c.setdefault("orig", before)
                 db.add_edit(self.cur_page["id"], self.chars.index(c), "swap", before, after)
         self.dirty = True
@@ -1776,6 +1776,9 @@ class MainWindow(QMainWindow):
             return
         self._snapshot()
         a, b = self.chars[idx - 1], self.chars[idx]
+        if a.get("punct") or b.get("punct"):
+            self.status.setText("标点没有框，不参与合并")
+            return
         before = a.get("t", "") + b.get("t", "")
         # 一个框只能装一个字：合并后文本只留前一个，被吞掉的那个记进 edits，
         # 在「对照修改」里还能看见，需要的话从那里改回来。

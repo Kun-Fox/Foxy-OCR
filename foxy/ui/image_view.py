@@ -76,10 +76,11 @@ class ImageView(QGraphicsView):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
             r.setData(1, c.get("st", "ok"))
+            r.setData(2, bool(c.get("punct")))
             r.setPen(self._pen_for(c.get("st", "ok"), False, i == self.locked))
             r.setBrush(QBrush(Qt.NoBrush))
             # 标点/已删的框不显示，避免整页花花绿绿
-            r.setVisible(self.show_boxes and c.get("st") not in ("punct", "nobox"))
+            r.setVisible(self.show_boxes and not c.get("punct") and c.get("st") != "nobox")
             self.scene_.addItem(r)
             self.rects.append(r)
         self.current = -1
@@ -130,7 +131,7 @@ class ImageView(QGraphicsView):
         self.show_boxes = (not self.show_boxes) if on is None else on
         for i, r in enumerate(self.rects):
             st = r.data(1) or "ok"
-            r.setVisible(self.show_boxes and st not in ("punct", "nobox"))
+            r.setVisible(self.show_boxes and not r.data(2) and st != "nobox")
         return self.show_boxes
 
     # ---------------- view ----------------
@@ -163,7 +164,7 @@ class ImageView(QGraphicsView):
             self.pix_item.setRotation(0.0)
         for i, r in enumerate(self.rects):
             st = r.data(1) or "ok"
-            r.setVisible(self.show_boxes and st not in ("punct", "nobox"))
+            r.setVisible(self.show_boxes and not r.data(2) and st != "nobox")
 
     def fit_width(self) -> None:
         if self.pix_item:

@@ -100,9 +100,12 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
     chars = []
     for li, ln in enumerate(page["lines"]):
         for c in ln["chars"]:
-            chars.append({"t": c["t"], "x0": c["x0"], "x1": c["x1"],
-                          "y0": c.get("y0", ln["y0"]), "y1": c.get("y1", ln["y1"]),
-                          "line": li, "st": c.get("st", "ok")})
+            item = {"t": c["t"], "x0": c["x0"], "x1": c["x1"],
+                    "y0": c.get("y0", ln["y0"]), "y1": c.get("y1", ln["y1"]),
+                    "line": li, "st": c.get("st", "ok")}
+            if c.get("punct"):
+                item["punct"] = True
+            chars.append(item)
     lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
              for ln in page["lines"]]
     db.save_page(pid, lines=lines, chars=chars, engine=engine, date=date)

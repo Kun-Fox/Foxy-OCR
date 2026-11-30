@@ -69,7 +69,7 @@ def main():
     _, pos, _ = build_text(w.chars)
     check("文本与字框一致", len(pos) == len(w.chars))
     bad = [(i, c["t"], c["x0"], c["x1"], c["y0"], c["y1"], c.get("st")) for i, c in enumerate(w.chars)
-           if not (c["x0"] < c["x1"] and c["y0"] < c["y1"]) and c.get("st") not in ("nobox", "punct", "figure")]
+           if not (c["x0"] < c["x1"] and c["y0"] < c["y1"]) and c.get("st") not in ("nobox", "figure") and not c.get("punct")]
     if bad:
         print("非法框:", bad[:5])
     check("框坐标合法", not bad)
