@@ -53,6 +53,7 @@ class ImageView(QGraphicsView):
         self.locked: int | None = None       # Enter 钉住的框
         self._pan: tuple[QPointF, int, int] | None = None   # 中键平移
         self.multi_mode = False          # 编辑截取：框选多选
+        self.boxes_locked = False        # 「确定截取框」后：只能点选，不能拖/缩/删
         self.multi: set[int] = set()
         self._band_start: QPointF | None = None
         self._band_item = None
@@ -202,7 +203,8 @@ class ImageView(QGraphicsView):
             pen.setStyle(Qt.DashLine)
             self._band_item = self.scene_.addRect(QRectF(pos, pos), pen)
             return
-        if ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode):
+        if (ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode)
+                and not self.boxes_locked):
             self._area_start = self.mapToScene(ev.position().toPoint())
             pen = QPen(QColor(255, 190, 40, 240), 2)
             pen.setCosmetic(True)
@@ -212,6 +214,10 @@ class ImageView(QGraphicsView):
         if ev.button() == Qt.LeftButton:
             pos = self.mapToScene(ev.position().toPoint())
             idx = self._hit_char(pos)
+            if idx >= 0 and self.boxes_locked:
+                # 截取框已经确定过：只允许点选，别让人顺手拖歪
+                self.select(idx)
+                return
             if idx >= 0:
                 item = self.rects[idx]
                 # 框一直可拖可缩放：靠边就是缩放，中间就是挪动，原地松手才算点击

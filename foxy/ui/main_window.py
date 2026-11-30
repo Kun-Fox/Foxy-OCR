@@ -235,6 +235,14 @@ class MainWindow(QMainWindow):
         act_confirm = QAction("确认本页", self)
         act_confirm.setShortcut("Ctrl+Enter")
         act_confirm.triggered.connect(self.confirm_page)
+        self.act_lock_text = QAction("确定文本（锁定）", self)
+        self.act_lock_text.setCheckable(True)
+        self.act_lock_text.setShortcut("Ctrl+Alt+T")
+        self.act_lock_text.triggered.connect(lambda on: self.set_page_lock("text", on))
+        self.act_lock_boxes = QAction("确定截取框（锁定）", self)
+        self.act_lock_boxes.setCheckable(True)
+        self.act_lock_boxes.setShortcut("Ctrl+Alt+B")
+        self.act_lock_boxes.triggered.connect(lambda on: self.set_page_lock("boxes", on))
         act_edit = QAction("框编辑模式", self)
         act_edit.setCheckable(True)
         act_edit.toggled.connect(self.toggle_edit_mode)
@@ -764,9 +772,35 @@ class MainWindow(QMainWindow):
         self.cur_positions = positions
         self.text.set_page_text(text)
         self.dirty = False
+        self._apply_locks(page)
         self._update_page_label()
         self.refresh_pending()
         self.refresh_figures()
+
+    def _apply_locks(self, page: dict) -> None:
+        text_on = bool(page.get("text_locked"))
+        box_on = bool(page.get("boxes_locked"))
+        self.act_lock_text.setChecked(text_on)
+        self.act_lock_boxes.setChecked(box_on)
+        self.text.setReadOnly(text_on)
+        self.image.boxes_locked = box_on
+
+    def set_page_lock(self, which: str, on: bool) -> None:
+        if not self.cur_page:
+            return
+        pid = self.cur_page["id"]
+        db.set_page_lock(pid, which, on)
+        self.cur_page["text_locked" if which == "text" else "boxes_locked"] = 1 if on else 0
+        self._apply_locks(self.cur_page)
+        self.status.setText("文本已锁定，改不了" if (which == "text" and on) else
+                            "文本已解锁" if which == "text" else
+                            "截取框已锁定，拖不动也删不掉" if on else "截取框已解锁")
+
+    def _boxes_locked_hint(self) -> bool:
+        if self.cur_page and self.cur_page.get("boxes_locked"):
+            self.status.setText("截取框已锁定：先在「页面 → 确定截取框」里解锁")
+            return True
+        return False
 
     def on_image_char(self, idx: int) -> None:
         if 0 <= idx < len(self.cur_positions):
@@ -1545,6 +1579,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"整页框已移动（{dx:+d}, {dy:+d}）")
 
     def level_page(self) -> None:
+        if self._boxes_locked_hint():
+            return
         """把视图当前角度写回图片，框一起转——之后裁图和导出才是正的。"""
         if not self.cur_page:
             return
@@ -1827,6 +1863,8 @@ class MainWindow(QMainWindow):
         self.refresh_view(select=idx)
 
     def merge_left(self, idx: int) -> None:
+        if self._boxes_locked_hint():
+            return
         """把这一格并进前一个字（OCR 把一个字拆成两格时用）。"""
         if not (0 < idx < len(self.chars)):
             return
@@ -1849,6 +1887,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"已合并：保留「{a['t']}」，原为「{before}」")
 
     def drop_box(self, idx: int) -> None:
+        if self._boxes_locked_hint():
+            return
         """删掉这一格（印刷横线被误认成字时用），不留占位。"""
         if not (0 <= idx < len(self.chars)):
             return
@@ -2142,6 +2182,8 @@ class MainWindow(QMainWindow):
         self.status.setText("整本重跑结束" if not stopped["v"] else "已停止")
 
     def redo_ocr(self) -> None:
+        if self._boxes_locked_hint():
+            return
         if not self.cur_page:
             return
         if QMessageBox.question(self, "重跑 OCR", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
@@ -2234,6 +2276,8 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "关于", "\n".join(lines))
 
     def del_key(self) -> None:
+        if self._boxes_locked_hint():
+            return
         """Del：编辑截取里删掉所有选中的框，平时只删当前框——都不动右边文字。"""
         if self.image.multi_mode and self.image.multi_indices():
             n = self.drop_multi()
