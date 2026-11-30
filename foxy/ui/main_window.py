@@ -595,9 +595,22 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status)
         self.page_label = QLabel("")
         self.statusBar().addPermanentWidget(self.page_label)
+        self.lock_label = QLabel("")
+        self.lock_label.setToolTip("这本书里已经「确定截取框」的页数，只有这些页能进训练集")
+        self.statusBar().addPermanentWidget(self.lock_label)
+
+    def _update_lock_label(self, book_id: str | None = None) -> None:
+        bid = book_id or self.current_book_id()
+        if not bid:
+            self.lock_label.setText("")
+            return
+        pages = db.pages_of(bid)
+        done = sum(1 for p in pages if p["boxes_locked"])
+        self.lock_label.setText(f"已确认框 {done}/{len(pages)} 页")
 
     # ---------------- tree ----------------
     def reload_tree(self) -> None:
+        self._update_lock_label()
         self.tree.blockSignals(True)
         self.tree.clear()
         groups: dict[str, QTreeWidgetItem] = {}
@@ -771,6 +784,8 @@ class MainWindow(QMainWindow):
 
     def load_page(self, pid: str) -> None:
         page = db.load_page(pid)
+        if page:
+            self._update_lock_label(page["book_id"])
         if not page:
             return
         self.cur_page = page
@@ -805,6 +820,7 @@ class MainWindow(QMainWindow):
         db.set_page_lock(pid, which, on)
         self.cur_page["text_locked" if which == "text" else "boxes_locked"] = 1 if on else 0
         self._apply_locks(self.cur_page)
+        self._update_lock_label()
         self.status.setText("文本已锁定，改不了" if (which == "text" and on) else
                             "文本已解锁" if which == "text" else
                             "截取框已锁定，拖不动也删不掉" if on else "截取框已解锁")
