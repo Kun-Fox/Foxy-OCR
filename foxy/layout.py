@@ -774,7 +774,8 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
     for ln in lines:
         for c in ln["chars"]:
             if c["t"] in PUNCT_SET:
-                c["st"] = "punct"
+                # 用 punct 标记而不是改状态：状态是给「改没改过」用的
+                c["punct"] = True
                 c["x1"] = c["x0"]
                 c["y1"] = c["y0"]
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}
