@@ -21,12 +21,16 @@ assert len(w.chars) == n0 + 1, len(w.chars)
 idx = [i for i, c in enumerate(w.chars) if c.get("t") == "喵"][0]
 print("OK add_box", idx, w.chars[idx]["line"], w.chars[idx]["st"])
 
-w.merge_left(idx)
-assert len(w.chars) == n0, len(w.chars)
-print("OK merge", w.chars[idx - 1]["t"][-2:])
+# 合并要挑一对都不是标点的字：标点没有框，按新规则不参与合并
+pair = next(i for i in range(1, len(w.chars))
+            if not w.chars[i].get("punct") and not w.chars[i - 1].get("punct"))
+before = len(w.chars)
+w.merge_left(pair)
+assert len(w.chars) == before - 1, len(w.chars)
+print("OK merge", w.chars[pair - 1]["t"][-2:])
 
-w.drop_box(idx - 1)
-assert len(w.chars) == n0 - 1, len(w.chars)
+w.drop_box(pair - 1)
+assert len(w.chars) == before - 2, len(w.chars)
 print("OK drop", len(w.chars))
 
 w.swap_chars(0, 1)
