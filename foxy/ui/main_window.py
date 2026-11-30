@@ -3036,20 +3036,8 @@ class MainWindow(QMainWindow):
         self.save_current_char()
 
     def show_help(self) -> None:
-        QMessageBox.information(
-            self, "快捷键与用法",
-            "点图上的字 → 右边对应文字高亮；点右边的字 → 图上框高亮。\n"
-            "鼠标停在图上某字 → 右边淡淡标出它。\n\n"
-            "Ctrl+U 无法确认（存图+占位△）   Del 标记删除\n"
-            "Ctrl+K 错字保留   Ctrl+L 入库    Ctrl+Shift+L 找相似\n"
-            "Ctrl+Shift+I 以图搜字（拿一张字图找旧字）\n"
-            "Ctrl+Alt+方向键 整页框微调 1 像素\n"
-            "Ctrl+B 显示/隐藏所有框   Ctrl+D 对照修改   Ctrl+S 保存\n"
-            "Alt+←/→ 上一页/下一页   Alt+↑ 返回刚才那页\n\n"
-            "框编辑模式：拖动框移动，拖角改大小。\n"
-            "右键：对调左右字、把框改成图表区、替换图片、重跑 OCR、备注、重点日期。",
-        )
-
+        from .help import HelpDialog
+        HelpDialog(self).exec()
 
 # ---------------- helpers ----------------
 
