@@ -243,7 +243,7 @@ class ImageView(QGraphicsView):
             return self.locked
         best, best_area = -1, 1e18
         for i, item in enumerate(self.rects):
-            if not item.isVisible():
+            if item.rect().width() <= 1 or item.rect().height() <= 1:
                 continue
             r = item.rect()
             if r.contains(pos):
@@ -255,7 +255,7 @@ class ImageView(QGraphicsView):
         # 没命中：只有离得很近才算，别整页乱抓
         best, bestd = -1, 1e18
         for i, item in enumerate(self.rects):
-            if not item.isVisible():
+            if item.rect().width() <= 1 or item.rect().height() <= 1:
                 continue
             r = item.rect()
             cx, cy = (r.left() + r.right()) / 2, (r.top() + r.bottom()) / 2
