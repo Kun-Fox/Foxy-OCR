@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from .. import db, issues, layout, ocr, pipeline, similar
 from ..textbuild import build_text, position_to_char
-from ..config import CROP_DIR
+from ..config import CROP_DIR, THUMB_DIR
 from .image_view import ImageView
 from .text_pane import TextPane
 
@@ -800,11 +800,25 @@ class MainWindow(QMainWindow):
 
     # ---------------- tree ----------------
     def _page_icon(self, pid: str, status: str):
-        """页节点的小缩略图，顺手把状态画成左边一条色带。"""
+        """页节点的小缩略图，顺手把状态画成左边一条色带。
+
+        关键是落盘缓存：整本上千页时，每次 reload_tree 都去解一遍 4MB 的页图会卡死，
+        这里按「页图 mtime + 状态」存一张小 png，只有页图变了才重画。
+        """
         key = (pid, status)
         if key in self._icons:
             return self._icons[key]
         path = pipeline.page_image_path(pid)
+        try:
+            mt = int(path.stat().st_mtime)
+        except OSError:
+            mt = 0
+        cache = THUMB_DIR / f"{pid}-{mt}-{status}.png"
+        if cache.exists() and mt:
+            pm = QPixmap(str(cache))
+            if not pm.isNull():
+                self._icons[key] = pm
+                return pm
         pm = QPixmap(str(path))
         if pm.isNull():
             self._icons[key] = None
@@ -818,6 +832,11 @@ class MainWindow(QMainWindow):
             status, QColor(90, 96, 110))
         painter.fillRect(0, 0, 3, canvas.height(), color)
         painter.end()
+        try:
+            THUMB_DIR.mkdir(parents=True, exist_ok=True)
+            canvas.save(str(cache), "PNG")
+        except Exception:  # noqa: BLE001
+            pass
         self._icons[key] = canvas
         return canvas
 
