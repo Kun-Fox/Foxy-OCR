@@ -217,6 +217,29 @@ def unknown_chars(book_id: str) -> list[dict]:
     return out
 
 
+def backup_db(tag: str = "auto", keep: int = 30) -> str:
+    """把当前库整份备份到 data/backups/。手工调框很贵，任何可能改框的操作前都先存一份。"""
+    from .config import BACKUP_DIR
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    name = f"foxy-{stamp}-{tag}.db" if tag else f"foxy-{stamp}.db"
+    target = BACKUP_DIR / name
+    src = conn()
+    dst = sqlite3.connect(str(target))
+    try:
+        with dst:
+            src.backup(dst)
+    finally:
+        dst.close()
+    olds = sorted(BACKUP_DIR.glob("foxy-*.db"), key=lambda p: p.stat().st_mtime)
+    for p in olds[:-keep]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return str(target)
+
+
 def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
               status: str | None = None, note: str | None = None, engine: str | None = None,
               date: str | None = None) -> None:
