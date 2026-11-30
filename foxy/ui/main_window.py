@@ -276,9 +276,6 @@ class MainWindow(QMainWindow):
         act_keep = QAction("错字保留", self)
         act_keep.setShortcut("Ctrl+K")
         act_keep.triggered.connect(lambda: self.mark_status("wrong_kept"))
-        act_lib = QAction("入库", self)
-        act_lib.setShortcut("Ctrl+L")
-        act_lib.triggered.connect(self.save_current_char)
         self.act_autolib = QAction("改字自动入库", self)
         self.act_autolib.setCheckable(True)
         self.act_autolib.setChecked(db.get_setting("auto_lib", "0") == "1")
@@ -298,9 +295,6 @@ class MainWindow(QMainWindow):
         act_lock = QAction("钉住选中框", self)
         act_lock.setShortcut("Return")
         act_lock.triggered.connect(self.toggle_lock)
-        act_lock2 = QAction("钉住选中框", self)
-        act_lock2.setShortcut("Enter")
-        act_lock2.triggered.connect(self.toggle_lock)
         act_prev = QAction("上一页", self)
         act_prev.setShortcut("Alt+Left")
         act_prev.triggered.connect(lambda: self.step_page(-1))
@@ -374,6 +368,7 @@ class MainWindow(QMainWindow):
         )
         act_lib_confirm_action = QAction("入库这个字（确认）…", self)
         act_lib_confirm_action.setShortcut("Ctrl+L")
+        self.act_lib_confirm_action = act_lib_confirm_action
         act_lib_confirm_action.triggered.connect(self._lib_confirm_current)
 
         act_fill = QAction("字库补全本页", self)
@@ -393,7 +388,7 @@ class MainWindow(QMainWindow):
         self.act_multi.setShortcut("Ctrl+E")
         self.act_multi.toggled.connect(self.toggle_multi_mode)
         self.act_split = QAction("按数字切分选中的框…", self)
-        self.act_split.setShortcut("Ctrl+Shift+N")
+        self.act_split.setShortcut("Ctrl+Shift+S")
         self.act_split.triggered.connect(self.split_multi)
 
         act_issues = QAction("问题清单…", self)
