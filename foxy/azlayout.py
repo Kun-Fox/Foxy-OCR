@@ -231,7 +231,11 @@ def match_lines(ocr_lines: list[str], az_lines: list[dict]) -> list[list[int]] |
 
 
 def merge_groups(az_lines: list[dict], groups: list[list[int]]) -> list[dict]:
-    """把每组里的 Azure 字框按 x 排序拼成一行。"""
+    """把每组里的 Azure 字框按 x 排序拼成一行。
+
+    没对上的行（比如被 OCR 截断的短行）没有 Azure 字框，就按前后两行的位置
+    插一条假的行带出来——总比整页退回均分强。
+    """
     out = []
     for g in groups:
         chars: list[tuple] = []
@@ -239,4 +243,22 @@ def merge_groups(az_lines: list[dict], groups: list[list[int]]) -> list[dict]:
             chars.extend(az_lines[k].get("chars") or [])
         chars.sort(key=lambda c: c[1][0])
         out.append({"chars": chars})
+
+    def band_of(ln: dict) -> tuple[float, float] | None:
+        cs = ln.get("chars") or []
+        if not cs:
+            return None
+        return (sum(c[1][1] for c in cs) / len(cs), sum(c[1][3] for c in cs) / len(cs))
+
+    for i, ln in enumerate(out):
+        if ln.get("chars"):
+            continue
+        prev = next((band_of(out[k]) for k in range(i - 1, -1, -1) if band_of(out[k])), None)
+        nxt = next((band_of(out[k]) for k in range(i + 1, len(out)) if band_of(out[k])), None)
+        if prev and nxt:
+            ln["band"] = ((prev[0] + nxt[0]) / 2, (prev[1] + nxt[1]) / 2)
+        elif prev:
+            ln["band"] = (prev[0] + 60, prev[1] + 60)
+        elif nxt:
+            ln["band"] = (nxt[0] - 60, nxt[1] - 60)
     return out
