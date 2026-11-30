@@ -29,6 +29,9 @@ class ImageView(QGraphicsView):
         self.setScene(self.scene_)
         self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
+        # 拖框时如果把更新模式设成最小区域，旧位置会留下一条残影（用户报的「留一道痕」）
+        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        self.setCacheMode(QGraphicsView.CacheNone)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setBackgroundBrush(QColor(28, 28, 32))
         self.pix_item: QGraphicsPixmapItem | None = None
@@ -81,7 +84,9 @@ class ImageView(QGraphicsView):
             r.setData(0, i)
             r.setData(1, c.get("st", "ok"))
             r.setData(2, bool(c.get("punct")))
-            r.setPen(self._pen_for(c.get("st", "ok"), False, i == self.locked))
+            r.setData(3, bool(c.get("en")))
+            r.setPen(self._pen_for(c.get("st", "ok"), False, i == self.locked,
+                                   bool(c.get("en"))))
             r.setBrush(QBrush(Qt.NoBrush))
             # 标点/已删的框不显示，避免整页花花绿绿
             r.setVisible(self.show_boxes and not c.get("punct") and c.get("st") != "nobox")
@@ -89,8 +94,9 @@ class ImageView(QGraphicsView):
             self.rects.append(r)
         self.current = -1
 
-    def _pen_for(self, status: str, selected: bool, locked: bool = False) -> QPen:
-        col = STATUS_COLOR.get(status, STATUS_COLOR["ok"])
+    def _pen_for(self, status: str, selected: bool, locked: bool = False,
+                 en: bool = False) -> QPen:
+        col = QColor(80, 210, 235, 235) if en else STATUS_COLOR.get(status, STATUS_COLOR["ok"])
         if locked and not selected:
             p = QPen(QColor(255, 170, 0), 3)
             p.setCosmetic(True)
@@ -109,7 +115,8 @@ class ImageView(QGraphicsView):
         if 0 <= idx < len(self.rects):
             r = self.rects[idx]
             r.setRect(QRectF(ch["x0"], ch["y0"], max(2, ch["x1"] - ch["x0"]), max(2, ch["y1"] - ch["y0"])))
-            r.setPen(self._pen_for(status or ch.get("st", "ok"), idx == self.current))
+            r.setPen(self._pen_for(status or ch.get("st", "ok"), idx == self.current,
+                                   en=bool(ch.get("en"))))
 
     def select(self, idx: int) -> None:
         if self.locked is not None and idx != self.locked:
@@ -344,6 +351,7 @@ class ImageView(QGraphicsView):
             if r.height() < 3:
                 r.setHeight(3)
             self.rects[idx].setRect(r)
+            self.viewport().update()
             return
         if self._move:
             idx, origin, rect0 = self._move
@@ -352,6 +360,7 @@ class ImageView(QGraphicsView):
             if abs(d.x()) > 1 or abs(d.y()) > 1:
                 self._moved = True
             self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
+            self.viewport().update()
             return
         if self._pressed:
             idx, origin, rect0 = self._pressed
@@ -360,6 +369,7 @@ class ImageView(QGraphicsView):
             if abs(d.x()) > 1 or abs(d.y()) > 1:
                 self._moved = True
             self.rects[idx].setRect(rect0.translated(d.x(), d.y()))
+            self.viewport().update()
             return
         item = self.itemAt(ev.position().toPoint())
         idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1

@@ -10,6 +10,7 @@ class TextPane(QTextEdit):
     cursorMoved = Signal(int)      # 光标在纯文本中的位置
     textEdited = Signal()
     charContext = Signal(int)      # 右键某个字（位置）
+    returnPressed = Signal()       # Enter：钉住/解除当前框
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -25,6 +26,13 @@ class TextPane(QTextEdit):
         self._suppress = True
         self.setPlainText(text)
         self._suppress = False
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not (ev.modifiers() & Qt.ShiftModifier):
+            self.returnPressed.emit()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
 
     def _on_cursor(self) -> None:
         if not self._suppress:

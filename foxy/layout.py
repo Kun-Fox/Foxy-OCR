@@ -775,11 +775,22 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
             })
             continue
         cells = pair or (split_chars(ink, y0, y1, n, x0, x1) if n else [])
+        # 这一行字数没对上，x 只能按比例插；但上下边界可以照 Azure 那一行字的
+        # 实际高度来，别再用整条行带（行带比字高一截，框会压住上下两行）。
+        cy0, cy1 = int(y0), int(y1)
+        if ref_chars and len(ref_chars) == len(text_lines):
+            rc = ref_chars[j].get("chars") or []
+            if rc:
+                tops = sorted(c[1][1] for c in rc)
+                bots = sorted(c[1][3] for c in rc)
+                t, b = tops[len(tops) // 2], bots[len(bots) // 2]
+                if 10 < b - t < (y1 - y0):
+                    cy0, cy1 = int(t), int(b)
         lines.append({
             "y0": int(y0), "y1": int(y1), "x0": int(x0), "x1": int(x1), "text": txt,
             "chars": [{"t": txt[i],
                        "x0": int(cells[i][0]), "x1": int(cells[i][1]),
-                       "y0": int(y0), "y1": int(y1)}
+                       "y0": cy0, "y1": cy1}
                       for i in range(n)],
         })
     # 外部行框已经准了，不要再做整体平移，免得又把它挪歪。

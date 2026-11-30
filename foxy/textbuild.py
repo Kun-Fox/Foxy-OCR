@@ -7,6 +7,11 @@ import bisect
 FIGURE_MARK = "▢"
 
 
+def _is_en(c: dict) -> bool:
+    """被标成英文的框：连写的字母要拼成一个词，不能换行/分段。"""
+    return bool(c.get("en"))
+
+
 def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
     """chars → 纯文本；返回（文本, 每个字在文本中的位置, 每行起始位置）。"""
     out: list[str] = []
@@ -24,7 +29,8 @@ def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
             continue
         ln = c.get("line", 0)
         if ln != line:
-            if out:
+            # 上一行最后一个和这一行第一个都是英文框：属于同一个连写词，不换行
+            if out and not (_is_en(chars[max(0, len(positions) - 1)]) and _is_en(c)):
                 out.append("\n")
                 offset += 1
             line = ln
@@ -85,8 +91,12 @@ def build_paragraphs(chars: list[dict]) -> list[str]:
         # 或者句号收尾，往往只是换行，不是分段。
         new_para = indent > min_indent + 1.6 * cw
         text = "".join(c["t"] for c in cur)
+        # 英文连写跨行：不断段、也不加分隔
+        glued = bool(prev and cur and _is_en(prev[-1]) and _is_en(cur[0]))
+        if glued:
+            new_para = False
         if new_para:
             paras.append([text])
         else:
-            paras[-1].append(text)
+            paras[-1].append(text if not glued else text)
     return ["".join(p) for p in paras]

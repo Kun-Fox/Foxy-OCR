@@ -481,6 +481,7 @@ class MainWindow(QMainWindow):
         self.image.charClicked.connect(self.on_image_char)
         self.text.cursorMoved.connect(self.on_text_cursor)
         self.text.textEdited.connect(self.on_text_edited)
+        self.text.returnPressed.connect(self.toggle_lock)
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
         self.image.areaSelected.connect(self.on_area)
@@ -1167,6 +1168,20 @@ class MainWindow(QMainWindow):
         self.refresh_view(select=idx)
         self.status.setText(f"第 {idx + 1} 个框已删掉，字还留在右边（Ctrl+Z 可退）")
 
+    def toggle_en(self, idx: int) -> None:
+        """把某个框标成英文：导出时和左右相邻的英文框拼成一个词，不拆行。"""
+        if not (0 <= idx < len(self.chars)):
+            return
+        c = self.chars[idx]
+        c["en"] = not bool(c.get("en"))
+        self.image.update_rect(idx, c)
+        self.image.rects[idx].setData(3, bool(c["en"]))
+        self.image.rects[idx].setPen(self.image._pen_for(c.get("st", "ok"),
+                                                         idx == self.image.current,
+                                                         en=c["en"]))
+        self.dirty = True
+        self._resync_text()
+
     def toggle_lock(self) -> None:
         idx = self.image.toggle_lock()
         if idx < 0:
@@ -1695,6 +1710,9 @@ class MainWindow(QMainWindow):
             m.addSeparator()
             m.addAction("与右边一个字对调", lambda: self.swap_chars(idx, idx + 1))
             m.addAction("与左边一个字对调", lambda: self.swap_chars(idx, idx - 1))
+            en = bool(self.chars[idx].get("en"))
+            m.addAction(("取消英文框" if en else "设为英文框（连写成一个词）"),
+                        lambda: self.toggle_en(idx))
             m.addAction("此框改为图表区（不参与文字）", lambda: self.mark_as_figure(idx))
             m.addAction("并入前一个字", lambda: self.merge_left(idx))
             m.addAction("删除此框（不留占位）", lambda: self.drop_box(idx))
