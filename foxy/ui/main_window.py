@@ -343,13 +343,16 @@ class MainWindow(QMainWindow):
         m_file.addAction(act_quit)
 
         m_page = mb.addMenu("页面")
-        for a in (act_confirm, act_redo, act_note, act_lock, act_lock2, act_edit, act_addbox):
+        for a in (act_confirm, act_redo, act_note, act_lock, act_edit, act_addbox):
             m_page.addAction(a)
         act_auto_next = QAction("确认后自动翻到下一张未确认", self)
         act_auto_next.setCheckable(True)
         act_auto_next.setChecked(db.get_setting("auto_next", "1") == "1")
         act_auto_next.toggled.connect(lambda on: db.set_setting("auto_next", "1" if on else "0"))
         m_page.addAction(act_auto_next)
+        m_page.addSeparator()
+        m_page.addAction(self.act_lock_text)
+        m_page.addAction(self.act_lock_boxes)
 
         act_az = QAction("用 Azure 行框校正版面", self)
         act_az.setCheckable(True)
