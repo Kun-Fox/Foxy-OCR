@@ -2291,6 +2291,7 @@ class MainWindow(QMainWindow):
         """只按现有文字重排字框，不调用 OCR。"""
         if self._boxes_locked_hint():
             return
+        db.backup_db("pre-rebox")
         if not self.cur_page:
             return
         groups: dict[int, list[str]] = {}
@@ -2317,6 +2318,7 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "重跑整页", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
             return
+        db.backup_db("pre-redo-ocr")
         try:
             pipeline.redo_ocr(self.cur_page["id"])
         except Exception as e:  # noqa: BLE001
