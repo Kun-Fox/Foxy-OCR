@@ -109,6 +109,7 @@ class MainWindow(QMainWindow):
             db.backup_db("start")
         except Exception:  # noqa: BLE001
             pass
+        self.only_pending = db.get_setting("only_pending", "0") == "1"
         self._build_ui()
         geo = db.get_setting("geometry", "")
         if geo:
@@ -586,6 +587,10 @@ class MainWindow(QMainWindow):
 
         m_view = mb.addMenu("视图(&V)")
         m_view.addAction(act_boxes)
+        self.act_only_pending = QAction("只看未完成的页", self, checkable=True)
+        self.act_only_pending.setChecked(self.only_pending)
+        self.act_only_pending.toggled.connect(self.toggle_only_pending)
+        m_view.addAction(self.act_only_pending)
         m_view.addAction(act_prev)
         m_view.addAction(act_next)
         m_view.addAction(act_goto)
@@ -848,6 +853,8 @@ class MainWindow(QMainWindow):
         self._filter_timer.start(280)
 
     def _filter_hit(self, p) -> bool:
+        if self.only_pending and p["status"] == "done":
+            return False
         q = (self.tree_filter.text() or "").strip()
         if not q:
             return True
@@ -856,6 +863,12 @@ class MainWindow(QMainWindow):
         hay = [str(p["page_no"]), norm(p["date"] or ""), (p["note"] or "").lower(),
                norm(p["date"] or "")[-4:]]
         return any(qq in h.lower() for h in hay)
+
+    def toggle_only_pending(self, on: bool) -> None:
+        self.only_pending = bool(on)
+        db.set_setting("only_pending", "1" if self.only_pending else "0")
+        self.reload_tree()
+        self.status.setText("只看未完成的页" if self.only_pending else "显示全部页")
 
     def reload_tree(self) -> None:
         self._update_lock_label()
