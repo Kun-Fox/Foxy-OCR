@@ -382,7 +382,12 @@ class MainWindow(QMainWindow):
             m_nudge.addAction(a)
 
         m_lib = mb.addMenu("字库")
-        for a in (act_lib, act_sim, self.act_autolib):
+        act_libwin = QAction("字库窗口…", self)
+        act_libwin.setShortcut("Ctrl+Shift+K")
+        act_libwin.triggered.connect(self.show_library_window)
+        m_lib.addAction(act_libwin)
+        m_lib.addSeparator()
+        for a in (act_sim, self.act_autolib):
             m_lib.addAction(a)
         self.act_lib_confirm = QAction("确认本页时整页入库", self)
         self.act_lib_confirm.setCheckable(True)
@@ -448,7 +453,7 @@ class MainWindow(QMainWindow):
         for a in (act_book, act_import, act_redo, act_confirm, act_save):
             tb.addAction(a)
         tb.addSeparator()
-        for a in (act_unknown, act_del, act_keep, act_lib, act_sim):
+        for a in (act_unknown, act_del, act_keep, act_sim):
             tb.addAction(a)
         tb.addSeparator()
         for a in (act_prev, act_next, act_back, act_diff, act_area):
@@ -494,6 +499,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(main)
 
         dock = QDockWidget("字库", self)
+        self.lib_dock = dock
         dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         lib = QWidget()
         lv = QVBoxLayout(lib)
@@ -527,6 +533,7 @@ class MainWindow(QMainWindow):
         lv.addWidget(self.lib_list)
         dock.setWidget(lib)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        dock.hide()
 
         dock2 = QDockWidget("待办", self)
         todo = QWidget()
@@ -1666,7 +1673,7 @@ class MainWindow(QMainWindow):
         if 0 <= idx < len(self.chars):
             m.addAction("改这个字…", lambda: self.edit_char_at(idx))
             m.addSeparator()
-            m.addAction("入库此字（Ctrl+L）", self.save_current_char)
+            m.addAction("入库此字…（Ctrl+L）", lambda: self.save_current_char_confirm(idx))
             m.addAction("检索此字", lambda: (self.lib_search.setText(self.chars[idx]["t"]), self.search_lib()))
             m.addAction("找相似字形（Ctrl+Shift+L）", self.search_similar)
             m.addSeparator()
@@ -2196,6 +2203,24 @@ class MainWindow(QMainWindow):
             f"Python {sys.version.split()[0]} / Qt {qt_ver}",
         ]
         QMessageBox.information(self, "关于", "\n".join(lines))
+
+    def show_library_window(self) -> None:
+        """字库是独立窗口：按拼音排序、能删、双击跳回原页。"""
+        from .library import LibraryDialog
+
+        dlg = LibraryDialog(self)
+        dlg.on_jump = lambda pid, idx: self.jump_to(pid, idx)
+        dlg.exec()
+
+    def save_current_char_confirm(self, idx: int) -> None:
+        """入库前问一句：误点一次就会往字库里塞一张废图。"""
+        if not (0 <= idx < len(self.chars)):
+            return
+        ch = self.chars[idx].get("t") or "▢"
+        if QMessageBox.question(self, "入库", f"把「{ch}」这张图存进字库？") != QMessageBox.Yes:
+            return
+        self.image.select(idx)
+        self.save_current_char()
 
     def show_help(self) -> None:
         QMessageBox.information(
