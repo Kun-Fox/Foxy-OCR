@@ -8,7 +8,7 @@ os.environ["FOXY_DATA"] = tempfile.mkdtemp(prefix="foxy_audit_")
 
 sys.path.insert(0, ".")
 from PySide6.QtGui import QAction  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidgetAction, QMenu  # noqa: E402
 
 from foxy import db  # noqa: E402
 from foxy.ui.main_window import MainWindow  # noqa: E402
@@ -25,8 +25,9 @@ by_text = {}
 for a in acts:
     text = a.text().strip()
     if not text:
-        if not a.isSeparator():
-            problems.append("空标题的动作")
+        is_menu_self = isinstance(a.parent(), QMenu) and a.parent().menuAction() is a
+        if not a.isSeparator() and not isinstance(a, QWidgetAction) and not is_menu_self:
+            problems.append(f"空标题的动作（{type(a.parent()).__name__} / {getattr(a.parent(), chr(116)+chr(105)+chr(116)+chr(108)+chr(101), lambda: chr(63))()}）")
         continue
     if text in by_text:
         problems.append(f"重名：{text}")
