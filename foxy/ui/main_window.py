@@ -2538,6 +2538,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "有些照片没导进来", f"{detail}{more}\n\n修好之后可以把这几张单独再选一次。")
 
     def redo_book(self) -> None:
+        locked = [p for p in db.pages_of(self.current_book_id() or "") if p["text_locked"]]
+        if locked:
+            QMessageBox.warning(
+                self, "有页锁定了文字",
+                f"这本书有 {len(locked)} 页「确定文本」了（第 "
+                + "、".join(str(p['page_no']) for p in locked[:8])
+                + " 页…）。整本重跑会覆盖它们的文字，先解锁再来。")
+            return
         """整本重跑 OCR：换模型或提示词后批量刷新用。"""
         if not self.cur_page:
             return
@@ -2635,6 +2643,9 @@ class MainWindow(QMainWindow):
         self.status.setText("字框已按现有文字重排")
 
     def redo_ocr(self) -> None:
+        if self.cur_page and self.cur_page.get("text_locked"):
+            self.status.setText("这一页的文字已锁定，重跑 OCR 会覆盖它；先在「页面」里解锁")
+            return
         if self._boxes_locked_hint():
             return
         if not self.cur_page:
