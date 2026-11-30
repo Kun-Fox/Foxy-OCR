@@ -204,6 +204,22 @@ class ImageView(QGraphicsView):
                 return
         super().mousePressEvent(ev)
 
+    def drawForeground(self, painter, rect) -> None:  # noqa: N802
+        """给选中的框画四个角柄——不然没人知道哪能拖大小。"""
+        super().drawForeground(painter, rect)
+        if not (0 <= self.current < len(self.rects)):
+            return
+        r = self.rects[self.current].rect()
+        size = 9 / max(0.05, self.transform().m11())
+        pen = QPen(QColor(30, 30, 30, 230), 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(QColor(255, 255, 255, 240))
+        for cx, cy in ((r.left(), r.top()), (r.right(), r.top()),
+                       (r.left(), r.bottom()), (r.right(), r.bottom())):
+            painter.drawRect(QRectF(cx - size / 2, cy - size / 2, size, size))
+        painter.setBrush(Qt.NoBrush)
+
     def _hit_char(self, pos) -> int:
         """点选要准：优先取「真的包含这个点、且面积最小」的框。
         框常比字高（行带高度），只按中心最近会误选到隔壁很长的框。"""
