@@ -68,7 +68,8 @@ class ImageView(QGraphicsView):
         self.current = -1
         self.pix_item = None
 
-    def set_page(self, image_path: str, chars: list[dict]) -> None:
+    def set_page(self, image_path: str, chars: list[dict],
+                 orphans: list[dict] | None = None) -> None:
         self.scene_.clear()
         self.rects = []
         self.current = -1
@@ -76,7 +77,23 @@ class ImageView(QGraphicsView):
         self.pix_item = self.scene_.addPixmap(QPixmap.fromImage(img))
         self.scene_.setSceneRect(QRectF(img.rect()))
         self.set_chars(chars)
+        self._draw_orphans(orphans or [])
         self.fit_width()
+
+    def _draw_orphans(self, orphans: list[dict]) -> None:
+        """删掉文字后留下的框：只画出来，不参与点选，也不会被写回文字。"""
+        pen = QPen(QColor(150, 150, 150, 190), 1)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for o in orphans:
+            r = QGraphicsRectItem(QRectF(o["x0"], o["y0"],
+                                         max(2, o["x1"] - o["x0"]),
+                                         max(2, o["y1"] - o["y0"])))
+            r.setPen(pen)
+            r.setData(1, "orphan")
+            r.setVisible(self.show_boxes)
+            r.setZValue(-1)
+            self.scene_.addItem(r)
 
     def set_chars(self, chars: list[dict]) -> None:
         for r in self.rects:
