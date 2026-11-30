@@ -11,7 +11,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from foxy import db, pipeline  # noqa: E402
 from foxy.ui.main_window import MainWindow  # noqa: E402
 
-SRC = r"D:\小说\日记\18\18001.png"
+SRC = r"D:\小说\日记\18\18001n.png"
 OUT = Path(__file__).resolve().parent.parent / "data" / "smoke.png"
 
 app = QApplication(sys.argv)

@@ -35,7 +35,7 @@ def fake_layout(src, out, lines, progress=None):
 pipeline._page_layout = fake_layout
 
 book = db.add_book("测试本", "2023")
-src = str(ROOT / "data" / "18001.png")
+src = str(ROOT / "data" / "18001n.png")
 if not Path(src).exists():
     Path(src).write_bytes(b"x")
 

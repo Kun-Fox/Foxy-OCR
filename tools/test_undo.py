@@ -32,7 +32,7 @@ def sig(chars):
 def main():
     app = QApplication([])
     book = db.add_book("撤销测试")
-    pid = pipeline.import_one(book, r"D:\小说\日记\18\18001.png", 1)
+    pid = pipeline.import_one(book, r"D:\小说\日记\18\18001n.png", 1)
     w = MainWindow()
     w.load_page(pid)
     start = sig(w.chars)

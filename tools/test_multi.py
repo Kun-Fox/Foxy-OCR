@@ -26,7 +26,7 @@ def check(name, cond):
 
 app = QApplication([])
 b = db.add_book("t")
-pid = pipeline.import_one(b, r"D:\小说\日记\18\18001.png", 1)
+pid = pipeline.import_one(b, r"D:\小说\日记\18\18001n.png", 1)
 w = MainWindow()
 w.load_page(pid)
 page = db.load_page(pid)
