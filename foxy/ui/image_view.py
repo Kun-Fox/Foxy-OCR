@@ -47,6 +47,8 @@ class ImageView(QGraphicsView):
         self._angle = 0.0                 # 只记旋转角，配合“校准水平”用
         self._pressed: tuple[int, QPointF, QRectF] | None = None
         self._moved = False
+        self.locked: int | None = None       # Enter 钉住的框
+        self._pan: tuple[QPointF, int, int] | None = None   # 中键平移
 
     # ---------------- data ----------------
     def clear(self) -> None:
@@ -74,15 +76,20 @@ class ImageView(QGraphicsView):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
             r.setData(1, c.get("st", "ok"))
-            r.setPen(self._pen_for(c.get("st", "ok"), False))
+            r.setPen(self._pen_for(c.get("st", "ok"), False, i == self.locked))
             r.setBrush(QBrush(Qt.NoBrush))
-            r.setVisible(self.show_boxes)
+            # 标点/已删的框不显示，避免整页花花绿绿
+            r.setVisible(self.show_boxes and c.get("st") not in ("punct", "nobox"))
             self.scene_.addItem(r)
             self.rects.append(r)
         self.current = -1
 
-    def _pen_for(self, status: str, selected: bool) -> QPen:
+    def _pen_for(self, status: str, selected: bool, locked: bool = False) -> QPen:
         col = STATUS_COLOR.get(status, STATUS_COLOR["ok"])
+        if locked and not selected:
+            p = QPen(QColor(255, 170, 0), 3)
+            p.setCosmetic(True)
+            return p
         if selected:
             p = QPen(QColor(255, 45, 45), 3)
             p.setCosmetic(True)
@@ -100,6 +107,8 @@ class ImageView(QGraphicsView):
             r.setPen(self._pen_for(status or ch.get("st", "ok"), idx == self.current))
 
     def select(self, idx: int) -> None:
+        if self.locked is not None and idx != self.locked:
+            return
         if self.current != -1 and self.current < len(self.rects):
             r = self.rects[self.current]
             r.setPen(self._pen_for(r.data(1) or "ok", False))
@@ -119,8 +128,9 @@ class ImageView(QGraphicsView):
 
     def toggle_boxes(self, on: bool | None = None) -> bool:
         self.show_boxes = (not self.show_boxes) if on is None else on
-        for r in self.rects:
-            r.setVisible(self.show_boxes)
+        for i, r in enumerate(self.rects):
+            st = r.data(1) or "ok"
+            r.setVisible(self.show_boxes and st not in ("punct", "nobox"))
         return self.show_boxes
 
     # ---------------- view ----------------
@@ -133,20 +143,27 @@ class ImageView(QGraphicsView):
         self.scale(f, f)
 
     def rotate_by(self, deg: float) -> float:
-        self.rotate(deg)
+        """只转页面图，不转字框——拍照拍歪了是照片的事，框应该一直是水平的。"""
         self._angle = (self._angle + deg) % 360
+        if self.pix_item:
+            self.pix_item.setTransformOriginPoint(self.pix_item.boundingRect().center())
+            self.pix_item.setRotation(self._angle)
+        for r in self.rects:
+            r.setVisible(False)
         return self._angle
 
     def angle(self) -> float:
-        """当前视图相对原图的旋转角（度，顺时针为正）。"""
+        """当前页面相对原图的旋转角（度，顺时针为正）。"""
         a = self._angle % 360
         return a - 360 if a > 180 else a
 
     def reset_rotation(self) -> None:
-        m = self.transform()
-        s = (m.m11() ** 2 + m.m12() ** 2) ** 0.5 or 1.0
-        self.setTransform(QTransform().scale(s, s))
         self._angle = 0.0
+        if self.pix_item:
+            self.pix_item.setRotation(0.0)
+        for i, r in enumerate(self.rects):
+            st = r.data(1) or "ok"
+            r.setVisible(self.show_boxes and st not in ("punct", "nobox"))
 
     def fit_width(self) -> None:
         if self.pix_item:
@@ -154,6 +171,13 @@ class ImageView(QGraphicsView):
             self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
             self.scale(0.98, 0.98)
     def mousePressEvent(self, ev):
+        if ev.button() == Qt.MiddleButton:
+            # 中键平移：像 CAD 一样，不会误选到框
+            self._pan = (ev.position(), self.horizontalScrollBar().value(),
+                         self.verticalScrollBar().value())
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            ev.accept()
+            return
         if ev.button() == Qt.LeftButton and (self.area_mode or self.add_mode):
             self._area_start = self.mapToScene(ev.position().toPoint())
             pen = QPen(QColor(255, 190, 40, 240), 2)
@@ -180,30 +204,59 @@ class ImageView(QGraphicsView):
         super().mousePressEvent(ev)
 
     def _hit_char(self, pos) -> int:
-        """字框常比字高（行带高度），单纯 itemAt 会点到相邻行；按“中心最近”挑。"""
-        best, bestd = -1, 1e18
+        """点选要准：优先取「真的包含这个点、且面积最小」的框。
+        框常比字高（行带高度），只按中心最近会误选到隔壁很长的框。"""
+        if self.locked is not None and 0 <= self.locked < len(self.rects):
+            return self.locked
+        best, best_area = -1, 1e18
         for i, item in enumerate(self.rects):
+            if not item.isVisible():
+                continue
             r = item.rect()
-            # 横向必须在框内，纵向按中心距离比
-            if not (r.left() - 6 <= pos.x() <= r.right() + 6):
-                continue
-            d = abs(pos.y() - (r.top() + r.bottom()) / 2)
-            if pos.y() < r.top() - 40 or pos.y() > r.bottom() + 40:
-                continue
-            if d < bestd:
-                best, bestd = i, d
+            if r.contains(pos):
+                area = r.width() * r.height()
+                if area < best_area:
+                    best, best_area = i, area
         if best >= 0:
             return best
-        # 兜底：找中心最近的框
+        # 没命中：只有离得很近才算，别整页乱抓
+        best, bestd = -1, 1e18
         for i, item in enumerate(self.rects):
+            if not item.isVisible():
+                continue
             r = item.rect()
             cx, cy = (r.left() + r.right()) / 2, (r.top() + r.bottom()) / 2
             d = ((pos.x() - cx) ** 2 + (pos.y() - cy) ** 2) ** 0.5
-            if d < bestd:
+            limit = max(18.0, min(r.width(), r.height()) * 0.5)
+            if d < bestd and d <= limit:
                 best, bestd = i, d
-        return best if bestd < 400 else -1
+        return best
+
+    def toggle_lock(self) -> int:
+        """Enter：钉住当前框，之后点别处不会换选中，方便慢慢改这一个。"""
+        if self.locked is not None:
+            self.locked = None
+            self.refresh_pens()
+            return -1
+        if self.current >= 0:
+            self.locked = self.current
+            self.refresh_pens()
+            return self.locked
+        return -1
+
+    def refresh_pens(self) -> None:
+        for i, item in enumerate(self.rects):
+            st = item.data(1) or "ok"
+            item.setPen(self._pen_for(st, i == self.current, i == self.locked))
 
     def mouseMoveEvent(self, ev):
+        if self._pan is not None:
+            origin, h0, v0 = self._pan
+            d = ev.position() - origin
+            self.horizontalScrollBar().setValue(h0 - int(d.x()))
+            self.verticalScrollBar().setValue(v0 - int(d.y()))
+            ev.accept()
+            return
         if self._area_start is not None and self._area_item is not None:
             cur = self.mapToScene(ev.position().toPoint())
             self._area_item.setRect(QRectF(self._area_start, cur).normalized())
@@ -275,6 +328,11 @@ class ImageView(QGraphicsView):
         return out
 
     def mouseReleaseEvent(self, ev):
+        if self._pan is not None:
+            self._pan = None
+            self.viewport().setCursor(Qt.ArrowCursor)
+            ev.accept()
+            return
         if self._area_start is not None and self._area_item is not None:
             r = self._area_item.rect()
             self.scene_.removeItem(self._area_item)

@@ -68,7 +68,11 @@ def main():
     check(f"重做 {redone} 次回到改后", sig(w.chars) == mid)
     _, pos, _ = build_text(w.chars)
     check("文本与字框一致", len(pos) == len(w.chars))
-    check("框坐标合法", all(c["x0"] < c["x1"] and c["y0"] < c["y1"] for c in w.chars))
+    bad = [(i, c["t"], c["x0"], c["x1"], c["y0"], c["y1"], c.get("st")) for i, c in enumerate(w.chars)
+           if not (c["x0"] < c["x1"] and c["y0"] < c["y1"]) and c.get("st") not in ("nobox", "punct", "figure")]
+    if bad:
+        print("非法框:", bad[:5])
+    check("框坐标合法", not bad)
     print("ALL PASS", ops, "次操作")
 
 

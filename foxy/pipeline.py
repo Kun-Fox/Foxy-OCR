@@ -102,7 +102,7 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
         for c in ln["chars"]:
             chars.append({"t": c["t"], "x0": c["x0"], "x1": c["x1"],
                           "y0": c.get("y0", ln["y0"]), "y1": c.get("y1", ln["y1"]),
-                          "line": li, "st": "ok"})
+                          "line": li, "st": c.get("st", "ok")})
     lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
              for ln in page["lines"]]
     db.save_page(pid, lines=lines, chars=chars, engine=engine, date=date)
@@ -123,6 +123,20 @@ def redo_ocr(pid: str, progress=None) -> None:
     out = page_image_path(pid)
     p = _page_layout(Path(page["image_path"]), out, lines, progress)
     save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
+
+
+def relayout(pid: str, text_lines: list[str] | None = None) -> None:
+    """图片转正之后重新切一遍字框（不重新 OCR），让框跟着新的方向走。"""
+    page = db.load_page(pid)
+    if not page:
+        return
+    img = layout.imread_gray(str(page_image_path(pid)))
+    lines = text_lines or [ln.get("text", "") for ln in page.get("lines", [])]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return
+    page_new = layout.split_page(img, str(page_image_path(pid)), True, lines)
+    save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")
 
 
 def rotate_page(pid: str, deg: float) -> None:

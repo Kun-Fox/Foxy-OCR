@@ -18,6 +18,9 @@ _BAD_IMAGE = (
     "常见原因：手机拍的 HEIC/HEIF，或者文件没拷完整。"
     "用相册「导出为 JPG」/截图后再导入就行。")
 
+# 中文/英文标点：不单独建框（见 split_page 末尾）
+PUNCT_SET = set("，。、；：？！…—－·「」『』（）《》〈〉【】“”‘’\"'.,;:?!()[]{}<>~～—-")
+
 
 def imread_gray(path: str) -> np.ndarray:
     data = np.fromfile(path, dtype=np.uint8)  # 兼容后缀与实际格式不一致
@@ -767,8 +770,13 @@ def split_page(gray: np.ndarray, out_path: str, ok: bool, text_lines: list[str],
     # 外部行框已经准了，不要再做整体平移，免得又把它挪歪。
     if not (ref_boxes and len(ref_boxes) == len(text_lines)):
         center_boxes(ink, lines)
-    # tight_boxes 暂时不开：行距小时会把框吸到隔壁行的笔画上，反而不如整行整齐地偏一点，
-    # 那样用「整页框微调」挪一次就能对齐。函数留着，将来做行级切分时再用。
+    # 标点不给框：读的人不需要框也知道那是逗号；留着只会让页面全是碎框、还容易点错。
+    for ln in lines:
+        for c in ln["chars"]:
+            if c["t"] in PUNCT_SET:
+                c["st"] = "punct"
+                c["x1"] = c["x0"]
+                c["y1"] = c["y0"]
     return {"image": out_path, "width": W, "height": H, "detected": ok, "lines": lines}
 
 
