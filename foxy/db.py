@@ -193,6 +193,23 @@ def delete_book(book_id: str) -> None:
     x("DELETE FROM books WHERE id=?", (book_id,))
 
 
+def fill_missing_dates(book_id: str, overwrite: bool = False) -> int:
+    """按页序把空着的日期补成上一页的日期（日记同一天常连写几页）。返回补了几页。"""
+    cur = ""
+    n = 0
+    for p in pages_of(book_id):
+        d = (p["date"] or "").strip()
+        if d:
+            if not overwrite:
+                cur = d
+                continue
+        if cur:
+            x("UPDATE pages SET date=?, updated_at=? WHERE id=?",
+              (cur, now(), p["id"]))
+            n += 1
+    return n
+
+
 def update_book(book_id: str, title: str | None = None, year: int | None = None,
                 term: str | None = None, note: str | None = None) -> None:
     sets, args = [], []
