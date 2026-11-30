@@ -245,9 +245,12 @@ class MainWindow(QMainWindow):
         act_unknown = QAction("无法确认", self)
         act_unknown.setShortcut("Ctrl+U")
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
-        act_del = QAction("标记删除", self)
+        act_del = QAction("删掉这个框", self)
         act_del.setShortcut("Del")
-        act_del.triggered.connect(lambda: self.mark_status("deleted"))
+        act_del.triggered.connect(self.drop_box_keep_text)
+        act_markdel = QAction("标记删除", self)
+        act_markdel.setShortcut("Shift+Del")
+        act_markdel.triggered.connect(lambda: self.mark_status("deleted"))
         act_keep = QAction("错字保留", self)
         act_keep.setShortcut("Ctrl+K")
         act_keep.triggered.connect(lambda: self.mark_status("wrong_kept"))
@@ -270,6 +273,12 @@ class MainWindow(QMainWindow):
         act_boxes.toggled.connect(self.toggle_boxes)
         act_note = QAction("页面备注", self)
         act_note.triggered.connect(self.edit_note)
+        act_lock = QAction("钉住选中框", self)
+        act_lock.setShortcut("Return")
+        act_lock.triggered.connect(self.toggle_lock)
+        act_lock2 = QAction("钉住选中框", self)
+        act_lock2.setShortcut("Enter")
+        act_lock2.triggered.connect(self.toggle_lock)
         act_prev = QAction("上一页", self)
         act_prev.setShortcut("Alt+Left")
         act_prev.triggered.connect(lambda: self.step_page(-1))
@@ -326,7 +335,7 @@ class MainWindow(QMainWindow):
         m_file.addAction(act_quit)
 
         m_page = mb.addMenu("页面")
-        for a in (act_confirm, act_redo, act_note, act_edit, act_addbox):
+        for a in (act_confirm, act_redo, act_note, act_lock, act_lock2, act_edit, act_addbox):
             m_page.addAction(a)
         act_auto_next = QAction("确认后自动翻到下一张未确认", self)
         act_auto_next.setCheckable(True)
@@ -828,7 +837,7 @@ class MainWindow(QMainWindow):
                     c = dict(self.chars[ci])
                     nt = new_text[new_k]
                     if nt != c["t"]:
-                        c["st"] = "fixed"
+                        c["st"] = "punct" if c.get("st") == "punct" else "fixed"
                         c["orig"] = c.get("orig") or c["t"]
                         db.add_edit(self.cur_page["id"], ci, "fix", c["t"], nt)
                         if self.act_autolib.isChecked():
@@ -904,7 +913,7 @@ class MainWindow(QMainWindow):
                     if ok_ < i2 and nk < j2:
                         c = dict(self.chars[ok_])
                         if c["t"] != new[nk]:
-                            c["st"] = "fixed"
+                            c["st"] = "punct" if c.get("st") == "punct" else "fixed"
                             c["orig"] = c.get("orig") or c["t"]
                             c["t"] = new[nk]
                         c["line"] = lines[nk]
@@ -1105,9 +1114,35 @@ class MainWindow(QMainWindow):
         path = pipeline.crop_char(str(img), c, str(out))
         return Path(path) if path else None
 
+    def drop_box_keep_text(self) -> None:
+        """Del：把这个框删掉，但右边的字留着——空框/错框很常见，别连累文字。"""
+        idx = self.current_idx()
+        if not (0 <= idx < len(self.chars)):
+            return
+        self._snapshot()
+        c = self.chars[idx]
+        c["orig"] = c.get("orig") or c.get("t", "")
+        c["st"] = "nobox"
+        c["x1"] = c["x0"]
+        c["y1"] = c["y0"]
+        db.add_edit(self.cur_page["id"], idx, "drop_box", "", "")
+        self.refresh_view(select=idx)
+        self.status.setText(f"第 {idx + 1} 个框已删掉，字还留在右边（Ctrl+Z 可退）")
+
+    def toggle_lock(self) -> None:
+        idx = self.image.toggle_lock()
+        if idx < 0:
+            self.status.setText("已解除锁定")
+        else:
+            self.status.setText(f"已钉住第 {idx + 1} 个字（再按 Enter 解除）")
+
     def mark_status(self, st: str) -> None:
         idx = self.current_idx()
         if not (0 <= idx < len(self.chars)):
+            return
+        c0 = self.chars[idx]
+        if c0.get("st") in ("punct", "nobox"):
+            self.status.setText("标点/已删框不参与标注")
             return
         self._snapshot()
         c = self.chars[idx]
@@ -1471,8 +1506,14 @@ class MainWindow(QMainWindow):
             pass
         # Qt 的正角是顺时针，cv2 的正角是逆时针，这里要取反
         pipeline.rotate_page(self.cur_page["id"], -a)
+        # 转完重新切一次框：图正了，框也该是水平的
+        try:
+            pipeline.relayout(self.cur_page["id"])
+        except Exception as e:  # noqa: BLE001
+            self.status.setText(f"图转正了，但重排字框失败：{e}")
         self.load_page(self.cur_page["id"])
-        self.status.setText(f"已把 {a:+.1f}° 写回图片，字框也跟着转过来了")
+        self.image.reset_rotation()
+        self.status.setText(f"已把 {a:+.1f}° 写回图片，字框按新方向重排")
 
     def edit_char_at(self, idx: int) -> None:
         """右键框 → 直接打字改这个字，比先去右边改再回来对框快得多。"""
@@ -1487,7 +1528,7 @@ class MainWindow(QMainWindow):
         self._snapshot()
         if text != old:
             c["orig"] = c.get("orig") or old
-            c["st"] = "fixed"
+            c["st"] = "punct" if c.get("st") == "punct" else "fixed"
             db.add_edit(self.cur_page["id"], idx, "fix", old, text)
         c["t"] = text
         self._resync_text()
@@ -1638,7 +1679,7 @@ class MainWindow(QMainWindow):
         a["t"], b["t"] = tb, ta
         for c, before, after in ((a, tb, ta), (b, ta, tb)):
             if before != after:
-                c["st"] = "fixed"
+                c["st"] = "punct" if c.get("st") == "punct" else "fixed"
                 c.setdefault("orig", before)
                 db.add_edit(self.cur_page["id"], self.chars.index(c), "swap", before, after)
         self.dirty = True
