@@ -53,20 +53,24 @@ def _page_layout(src_path: Path, out: Path, lines: list[str], progress=None) -> 
             if len(lines_az) != len(lines):
                 # 先按文字相似度对（Azure 偶尔把页眉拆成两行，按序号对会整体错一行）
                 groups = azlayout.match_lines(lines, lines_az)
-                if groups and all(groups):
+                if groups:
+                    # 没对上的行会在 merge_groups 里插一条假行带，交给下面用 y 兜底
                     lines_az = azlayout.merge_groups(lines_az, groups)
-                elif groups:
-                    # 有识别行没对上（通常是被截断的短行），整页退回均分更稳
-                    lines_az = None
                 elif abs(len(lines_az) - len(lines)) <= max(3, len(lines) // 4):
                     lines_az = azlayout.fit_lines(lines_az, len(lines))
                 else:
                     lines_az = None
             if lines_az:
-                boxes = [(min(c[1][0] for c in ln["chars"]),
-                          min(c[1][1] for c in ln["chars"]),
-                          max(c[1][2] for c in ln["chars"]),
-                          max(c[1][3] for c in ln["chars"])) for ln in lines_az]
+                W = gray.shape[1]
+                boxes = []
+                for ln in lines_az:
+                    cs = ln.get("chars") or []
+                    if cs:
+                        boxes.append((min(c[1][0] for c in cs), min(c[1][1] for c in cs),
+                                      max(c[1][2] for c in cs), max(c[1][3] for c in cs)))
+                    else:
+                        y0, y1 = ln.get("band", (0, 0))
+                        boxes.append((0, int(y0), W, int(y1)))
                 # 合并/劈开之后可能出现「一条带盖了两三行」的怪东西，那说明对齐错了；
                 # 这种页宁可用均分，也别把字塞进错误的行。
                 hs = sorted(b[3] - b[1] for b in boxes)
@@ -112,6 +116,8 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
                     "line": li, "st": c.get("st", "ok")}
             if c.get("punct"):
                 item["punct"] = True
+            if c.get("en"):
+                item["en"] = True
             chars.append(item)
     lines = [{"y0": ln["y0"], "y1": ln["y1"], "x0": ln["x0"], "x1": ln["x1"]}
              for ln in page["lines"]]
