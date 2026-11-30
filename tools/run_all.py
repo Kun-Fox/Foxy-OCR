@@ -20,6 +20,7 @@ TESTS = [
     "test_rotate.py",
     "test_rebox.py",
     "test_export.py",
+    "test_export_full.py",
     "test_export_fig.py",
     "test_import_dedup.py",
     "test_import_par.py",
@@ -27,7 +28,8 @@ TESTS = [
     "test_multi.py",
     "test_sync.py",
     "test_undo.py",
-    "test_backup.py", "stress_edit.py",
+    "test_backup.py",
+    "stress_edit.py",
     "func_test.py",
 ]
 # 需要窗口的用例（func_test/test_boxes）在无显示环境里用 offscreen
