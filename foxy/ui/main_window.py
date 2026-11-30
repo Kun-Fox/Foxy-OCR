@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QDockWidget, QProgressDialog, QToolBar, QToolButton, QComboBox, QMenu, QApplication,
-    QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QStyle,
+    QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QStyle, QSizePolicy,
 )
 
 from .. import db, issues, layout, ocr, pipeline, similar
@@ -243,14 +243,14 @@ class MainWindow(QMainWindow):
         act_charmodel = QAction("用字框模型重排…", self)
         act_charmodel.setToolTip("选一个自己训练的 YOLO 字框模型，用它重排本页字框（文字不动）")
         act_charmodel.triggered.connect(self.pick_char_model)
-        act_confirm = QAction("确认本页", self)
+        act_confirm = QAction("完成本页校对", self)
         act_confirm.setShortcut("Ctrl+Enter")
         act_confirm.triggered.connect(self.confirm_page)
-        self.act_lock_text = QAction("确定文本（锁定）", self)
+        self.act_lock_text = QAction("锁定文字（只读）", self)
         self.act_lock_text.setCheckable(True)
         self.act_lock_text.setShortcut("Ctrl+Alt+T")
         self.act_lock_text.triggered.connect(lambda on: self.set_page_lock("text", on))
-        self.act_lock_boxes = QAction("确定截取框（锁定）", self)
+        self.act_lock_boxes = QAction("锁定字框（禁止拖动）", self)
         self.act_lock_boxes.setCheckable(True)
         self.act_lock_boxes.setShortcut("Ctrl+Alt+B")
         self.act_lock_boxes.triggered.connect(lambda on: self.set_page_lock("boxes", on))
@@ -276,7 +276,7 @@ class MainWindow(QMainWindow):
         act_keep = QAction("错字保留", self)
         act_keep.setShortcut("Ctrl+K")
         act_keep.triggered.connect(lambda: self.mark_status("wrong_kept"))
-        self.act_autolib = QAction("改字自动入库", self)
+        self.act_autolib = QAction("改字自动存入字库", self)
         self.act_autolib.setCheckable(True)
         self.act_autolib.setChecked(db.get_setting("auto_lib", "0") == "1")
         self.act_autolib.toggled.connect(
@@ -360,13 +360,13 @@ class MainWindow(QMainWindow):
         act_libwin.setShortcut("Ctrl+Shift+K")
         act_libwin.triggered.connect(self.show_library_window)
 
-        self.act_lib_confirm = QAction("确认本页时整页入库", self)
+        self.act_lib_confirm = QAction("完成校对时整页存入字库", self)
         self.act_lib_confirm.setCheckable(True)
         self.act_lib_confirm.setChecked(db.get_setting("lib_on_confirm", "0") == "1")
         self.act_lib_confirm.toggled.connect(
             lambda on: db.set_setting("lib_on_confirm", "1" if on else "0")
         )
-        act_lib_confirm_action = QAction("入库这个字（确认）…", self)
+        act_lib_confirm_action = QAction("存入字库…", self)
         act_lib_confirm_action.setShortcut("Ctrl+L")
         self.act_lib_confirm_action = act_lib_confirm_action
         act_lib_confirm_action.triggered.connect(self._lib_confirm_current)
@@ -642,6 +642,14 @@ class MainWindow(QMainWindow):
         center = QWidget()
         lay = QVBoxLayout(center)
         lay.setContentsMargins(4, 4, 4, 4)
+        self.mode_bar = QLabel("")
+        self.mode_bar.setVisible(False)
+        self.mode_bar.setFixedHeight(26)
+        self.mode_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.mode_bar.setStyleSheet(
+            "background:#2b3446;color:#cfe3ff;border:1px solid #3d5a80;"
+            "border-radius:3px;padding:3px 8px;")
+        lay.addWidget(self.mode_bar)
         lay.addWidget(split)
 
         left = QWidget()
@@ -1375,6 +1383,7 @@ class MainWindow(QMainWindow):
         self.edit_mode = on
         self.image.edit_mode = on
         self.status.setText("框编辑：拖动选中框的边缘可改大小" if on else "浏览模式")
+        self.update_mode_bar()
 
     # ---------------- 标注 ----------------
     def current_idx(self) -> int:
@@ -1971,8 +1980,26 @@ class MainWindow(QMainWindow):
         pid, idx = self.history.pop()
         self.jump_to(pid, idx, push=False)
 
+    def update_mode_bar(self) -> None:
+        """把当前处于哪个模式写在图上方，避免“我到底在哪个模式里”。"""
+        bits = []
+        if getattr(self.image, "multi_mode", False):
+            bits.append("编辑截取：框选多个框，Del 一起删，Ctrl+Shift+S 按数字切分")
+        if getattr(self.image, "add_mode", False):
+            bits.append("画字框：在图上拖出一个框，补 OCR 漏掉的字")
+        if getattr(self.image, "area_mode", False):
+            bits.append("框选图表：拖一个框，把这块存成图")
+        if getattr(self.image, "edit_mode", False):
+            bits.append("框编辑：拖动框体平移，拖四角改大小")
+        if getattr(self.image, "show_boxes", False) and not bits:
+            bits.append("显示全部字框（Ctrl+B 关闭）")
+        text = " ｜ ".join(bits)
+        self.mode_bar.setText(text)
+        self.mode_bar.setVisible(bool(text))
+
     def toggle_boxes(self, on: bool) -> None:
         self.image.toggle_boxes(on)
+        self.update_mode_bar()
 
     def _redistribute_by_lines(self, flat: str, lines: list[int],
                                old_chars: list[dict]) -> list[dict]:
@@ -2214,6 +2241,7 @@ class MainWindow(QMainWindow):
         self.image.area_mode = on
         self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
         self.status.setText("在图上拖一个框即可截取图表" if on else "框选已关闭")
+        self.update_mode_bar()
 
     def on_box_created(self, x0: int, y0: int, x1: int, y1: int) -> None:
         """手动画了一个新字框：问一句是什么字，按位置插进 chars。"""
@@ -2287,6 +2315,7 @@ class MainWindow(QMainWindow):
         self.image.area_mode = False
         self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
         self.status.setText("在图上拖一个框，补一个漏掉的字" if on else "加字框已关闭")
+        self.update_mode_bar()
 
     def on_area(self, x0: int, y0: int, x1: int, y1: int) -> None:
         if not self.cur_page:
@@ -2757,7 +2786,8 @@ class MainWindow(QMainWindow):
     def toggle_multi_mode(self, on: bool) -> None:
         """编辑截取：显示所有框，可框选多个一起删/切分。"""
         self.image.set_multi_mode(on)
-        self.status.setText("编辑截取：框选多个框，Del 一起删，Ctrl+Shift+N 切分" if on else "已退出编辑截取")
+        self.status.setText("编辑截取：框选多个框，Del 一起删，Ctrl+Shift+S 切分" if on else "已退出编辑截取")
+        self.update_mode_bar()
 
     def drop_multi(self) -> int:
         idxs = self.image.multi_indices()
