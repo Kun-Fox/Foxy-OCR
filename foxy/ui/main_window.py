@@ -2093,9 +2093,8 @@ class MainWindow(QMainWindow):
         self.save_now()
         self.status.setText(f"已把 {len(sel)} 个框排到 y≈{int(cy)}")
 
-    def on_image_context(self, idx: int, gpos) -> None:
-        if not self.cur_page:
-            return
+    def char_menu(self, idx: int) -> QMenu:
+        """右键框的菜单：改字 / 改框 / 标注 / 字库 四组。"""
         m = QMenu(self)
         sel = sorted(self.image.multi)
         if len(sel) > 1:
@@ -2137,7 +2136,12 @@ class MainWindow(QMainWindow):
         m.addAction("页面备注…", self.edit_note)
         m.addAction("标为重点日期", self.toggle_star_page)
         m.addAction("标记本页为特殊", self.mark_special)
-        m.exec(gpos)
+        return m
+
+    def on_image_context(self, idx: int, gpos) -> None:
+        if not self.cur_page:
+            return
+        self.char_menu(idx).exec(gpos)
 
     def clear_orphans(self) -> None:
         """清掉删字后留下的空框（它们只画在图上，不参与文字）。"""
