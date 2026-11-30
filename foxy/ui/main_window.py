@@ -547,6 +547,9 @@ class MainWindow(QMainWindow):
         m_page.addAction(self.act_lock_boxes)
         m_page.addAction(act_auto_next)
         m_page.addSeparator()
+        act_dates = QAction("按页序补全缺失日期…", self)
+        act_dates.triggered.connect(self.fill_dates)
+        m_page.addAction(act_dates)
         m_page.addAction(act_note)
         m_page.addAction(act_star)
         m_page.addAction(act_special)
@@ -2042,6 +2045,27 @@ class MainWindow(QMainWindow):
             return
         pid, idx = data
         self.jump_to(pid, int(idx))
+
+    def fill_dates(self) -> None:
+        """把空着的日期补成上一页的日期——只填空的，不动已有的。"""
+        bid = self.current_book_id() or (self.cur_page or {}).get("book_id")
+        if not bid:
+            self.status.setText("先选一本书")
+            return
+        miss = sum(1 for p in db.pages_of(bid) if not (p["date"] or "").strip())
+        if miss == 0:
+            self.status.setText("没有空日期")
+            return
+        if self.isVisible():
+            ok = QMessageBox.question(
+                self, "补全日期",
+                f"有 {miss} 页没有日期。把空着的补成上一页的日期？\n"
+                "（只填空白，已有日期一个字不动；之后可以逐页改）")
+            if ok != QMessageBox.StandardButton.Yes:
+                return
+        n = db.fill_missing_dates(bid)
+        self.reload_tree()
+        self.status.setText(f"补了 {n} 页日期（沿用上一页）")
 
     def goto_page(self) -> None:
         """按页号跳转：整本上千页时比一页页翻快。"""
