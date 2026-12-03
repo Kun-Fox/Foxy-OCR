@@ -157,13 +157,34 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
             db.save_page(pid, note=(old + ("\n" if old else "") + warn).strip())
 
 
-def redo_ocr(pid: str, progress=None) -> None:
+def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
+    """重跑 OCR。
+
+    layout_only=True：只借这次识别的「行结构」，文字一个字都不动——
+    把现有文字按新行数重新切成 n 段，再按行带配框。手改过的字不会丢。
+    """
     page = db.load_page(pid)
     if not page:
         return
     if progress:
         progress("重新识别中…")
     lines = ocr.transcribe(page["image_path"])
+    if layout_only:
+        keep = "".join(c.get("t", "") for c in page.get("chars") or [])
+        if not keep:
+            raise RuntimeError("这一页没有文字可以保留")
+        chunks = _split_text_by_widths(keep, [max(1, len(x)) for x in lines])
+        cache = page_image_path(pid)
+        if not Path(cache).exists():
+            layout.render_page(page["image_path"], str(cache))
+        img = layout.imread_gray(str(cache))
+        page_new = layout.split_page(img, str(cache), True, chunks)
+        got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
+        if got != keep:
+            raise RuntimeError("按新行结构重排时文字对不上，已放弃（没有写入）")
+        save_layout(pid, page_new, engine="layout-only",
+                    date=page.get("date") or "")
+        return
     out = page_image_path(pid)
     p = _page_layout(Path(page["image_path"]), out, lines, progress)
     save_layout(pid, p, engine="qwen3.5-ocr", date=parse_date(lines))
