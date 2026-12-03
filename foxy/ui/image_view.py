@@ -18,7 +18,7 @@ STATUS_COLOR = {
 class ImageView(QGraphicsView):
     charClicked = Signal(int)
     hovered = Signal(int)
-    boxChanged = Signal(int, int, int, int)   # idx, x0, y0, x1, y1
+    boxChanged = Signal(int, int, int, int, int)   # idx, x0, y0, x1, y1
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
     boxCreated = Signal(int, int, int, int)   # 手动画的新字框

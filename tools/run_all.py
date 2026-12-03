@@ -29,6 +29,7 @@ TESTS = [
     "test_sync.py",
     "test_undo.py",
     "test_backup.py",
+    "test_del_header.py",
     "stress_edit.py",
     "func_test.py",
 ]

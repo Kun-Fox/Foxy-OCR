@@ -38,9 +38,9 @@ check("进入多选", w.image.multi_mode)
 w.image.multi = {3, 4, 5}
 n = w.drop_multi()
 check("删掉 3 个框", n == 3)
-check("文字没少", w.text.toPlainText().replace("\n", "") == text0)
-check("这三个框标成 nobox", all(w.chars[i]["st"] == "nobox" for i in (3, 4, 5)))
-check("字数没变", len(w.chars) == n0)
+check("文字也少了 3 个字", len(w.text.toPlainText().replace("\n", "")) == len(text0) - 3)
+check("没有 nobox 残留", not any(c.get("st") == "nobox" for c in w.chars))
+check("字数少 3", len(w.chars) == n0 - 3)
 
 w.image.multi = {10}
 before = len(w.chars)
