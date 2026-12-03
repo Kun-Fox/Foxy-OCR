@@ -910,21 +910,23 @@ class MainWindow(QMainWindow):
             pages = [p for p in db.pages_of(b["id"]) if self._filter_hit(p)]
             if not pages:
                 continue
-            year = b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else "")
+            # 年按「这一页的日期」归，不按本子归：一本很可能跨年
+            #（比如 2022-09 到 2023-02 的一本），按页归年才能两边都检索到。
+            base_year = b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else "")
             term = b["term"] or "未分学期"
-            ykey = year or "年份未知"
-            yi = years.get(ykey)
-            if yi is None:
-                yi = node(None, f"{ykey} 年", ("group", ykey))
-                years[ykey] = yi
-            tkey = (ykey, term)
-            ti = terms.get(tkey)
-            if ti is None:
-                ti = node(yi, term, ("term", term))
-                terms[tkey] = ti
             # 页按日期分月/日；没有日期的进「未标日期」
             for p in sorted(pages, key=lambda x: (x["date"] or "9999", x["page_no"])):
                 d = p["date"] or ""
+                ykey = (d[:4] if len(d) >= 4 else "") or base_year or "年份未知"
+                yi = years.get(ykey)
+                if yi is None:
+                    yi = node(None, f"{ykey} 年", ("group", ykey))
+                    years[ykey] = yi
+                tkey = (ykey, term)
+                ti = terms.get(tkey)
+                if ti is None:
+                    ti = node(yi, term, ("term", term))
+                    terms[tkey] = ti
                 if len(d) >= 10:
                     mk, dk = d[:7], d
                     mi = months.get((ykey, term, mk))
