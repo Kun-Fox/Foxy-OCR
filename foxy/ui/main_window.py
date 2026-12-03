@@ -3024,15 +3024,22 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("重跑 OCR")
         box.setText("这次识别会给出一套新的行结构和字框。\n文字要不要一起覆盖？")
         b_chars = box.addButton("文字也覆盖", QMessageBox.AcceptRole)
-        b_box = box.addButton("只重建框（保留文字）", QMessageBox.ActionRole)
+        b_box = box.addButton("只重建框（Azure 几何）", QMessageBox.ActionRole)
+        b_raw = box.addButton("只重建框（按行均分）", QMessageBox.ActionRole)
         box.addButton("取消", QMessageBox.RejectRole)
+        box.setInformativeText(
+            "Azure 几何：框贴着笔迹走，最准，但偶尔会有整行错位。\n"
+            "按行均分：老办法，行内等分，稳定但框是长条。\n"
+            "两者都只动框，文字一个字不改。")
         box.exec()
-        if box.clickedButton() is None or box.clickedButton() not in (b_chars, b_box):
+        btn = box.clickedButton()
+        if btn is None or btn not in (b_chars, b_box, b_raw):
             return
         db.backup_db("pre-redo-ocr")
         try:
             pipeline.redo_ocr(self.cur_page["id"],
-                              layout_only=(box.clickedButton() is b_box))
+                              layout_only=(btn is not b_chars),
+                              layout_engine=("split" if btn is b_raw else "azure"))
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "失败", str(e))
             return
