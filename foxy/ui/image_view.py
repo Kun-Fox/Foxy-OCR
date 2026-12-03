@@ -345,7 +345,23 @@ class ImageView(QGraphicsView):
     def multi_indices(self) -> list[int]:
         return sorted(i for i in self.multi if 0 <= i < len(self.rects))
 
+    def _clear_drag(self) -> None:
+        self._pressed = None
+        self._move = None
+        self._resize = None
+        self._group = None
+        self._pan = None
+        self._moved = False
+
     def mouseMoveEvent(self, ev):
+        if ev.buttons() == Qt.NoButton:
+            # 松手事件丢了（点出窗口、弹框抢焦点等）时，这里兜底清掉，
+            # 否则会一直按着上次的 rect0 跟着鼠标跑，看起来就是「框黏住了」。
+            if (self._pressed or self._move or self._resize
+                    or self._group or self._pan):
+                self._clear_drag()
+                self.viewport().setCursor(Qt.ArrowCursor)
+                self.viewport().update()
         if self._pan is not None:
             origin, h0, v0 = self._pan
             d = ev.position() - origin
@@ -362,11 +378,6 @@ class ImageView(QGraphicsView):
             for i, r0 in items:
                 self.rects[i].setRect(r0.translated(d.x(), d.y()))
             self.viewport().update()
-            return
-        if self._group is not None:
-            self._group = None
-            if self._moved:
-                self.boxesMoved.emit()
             return
         if self._band_start is not None and self._band_item is not None:
             cur = self.mapToScene(ev.position().toPoint())
@@ -446,6 +457,12 @@ class ImageView(QGraphicsView):
         return out
 
     def mouseReleaseEvent(self, ev):
+        try:
+            self._mouse_release(ev)
+        finally:
+            self._clear_drag()
+
+    def _mouse_release(self, ev):
         if self._pan is not None:
             self._pan = None
             self.viewport().setCursor(Qt.ArrowCursor)

@@ -127,6 +127,9 @@ class MainWindow(QMainWindow):
         if self.width() > avail.width() or self.height() > avail.height():
             self.resize(min(self.width(), int(avail.width() * 0.96)),
                         min(self.height(), int(avail.height() * 0.94)))
+        self._stats_timer = QTimer(self)
+        self._stats_timer.timeout.connect(self._update_page_stats)
+        self._stats_timer.start(400)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.autosave)
         self.timer.start(5000)
@@ -1130,7 +1133,7 @@ class MainWindow(QMainWindow):
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         self.text.set_page_text(text)
-        self._update_page_stats(text)
+        self._update_page_stats()
         self.dirty = False
         self._apply_locks(page)
         self._update_page_label()
@@ -1559,19 +1562,32 @@ class MainWindow(QMainWindow):
             return self.image.current
         return self.char_at_pos(self.text.cursor_pos())
 
-    def _update_page_stats(self, text: str) -> None:
+    def _update_page_stats(self) -> None:
+        """按「字表」而不是按右栏文本算：标点不算字，没框的字也算字（方便对比框）。"""
         boxes = 0
+        chars = 0
+        letters = []
         for c in self.chars:
-            if c.get("punct") or c.get("st") in ("nobox", "figure"):
+            if c.get("punct") or c.get("st") == "figure":
                 continue
-            if c.get("x1", 0) - c.get("x0", 0) > 1:
+            t = (c.get("t") or "").strip()
+            if not t:
+                continue
+            # 一个字块算 1 个字：英文整词也只算 1，才能和框数对齐比较
+            chars += 1
+            # 没有框的字（nobox）也算进「字」，这样框字不齐时能看出来
+            if c.get("st") != "nobox" and c.get("x1", 0) - c.get("x0", 0) > 1:
                 boxes += 1
-        plain = "".join(text.split())
-        words = len(re.findall(r"[A-Za-z]+(?:['\u2019-][A-Za-z]+)*", text))
-        diff = boxes - len(plain)
-        tip = "" if diff == 0 else f"  ⚠ 框比字{'多' if diff > 0 else '少'} {abs(diff)}"
-        self.page_stats.setText(f"框 {boxes} · 字 {len(plain)} · 词 {words}{tip}")
-        self.page_stats.setStyleSheet("" if diff == 0 else "color:#e8a33d;")
+            letters.append(t)
+        words = len(re.findall(r"[A-Za-z]+(?:['\u2019-][A-Za-z]+)*", "".join(letters)))
+        diff = boxes - chars
+        tip = ""
+        if diff > 0:
+            tip = f"  ⚠ 框比字多 {diff}"
+        elif diff < 0:
+            tip = f"  ⚠ 框比字少 {-diff}"
+        self.page_stats.setText(f"框 {boxes} · 字 {chars} · 词 {words}{tip}")
+        self.page_stats.setStyleSheet("color:#e8a33d;" if diff else "color:#9aa4b2;")
 
     def refresh_view(self, cursor: int | None = None, select: int | None = None) -> None:
         text, positions, _ = build_text(self.chars)
@@ -1580,7 +1596,7 @@ class MainWindow(QMainWindow):
         self.image.set_chars(self.chars)
         self.text.set_page_text(text)
         self.text.set_cursor_pos(min(pos, len(text)))
-        self._update_page_stats(text)
+        self._update_page_stats()
         if select is not None and 0 <= select < len(self.chars):
             self.image.select(select)
             self.text.highlight(self.cur_positions[select], 1)
