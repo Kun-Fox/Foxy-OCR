@@ -8,6 +8,8 @@ import time
 import re
 
 import cv2
+import re
+
 import numpy as np
 from pathlib import Path
 
@@ -94,12 +96,17 @@ class MainWindow(QMainWindow):
         avail = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1280, int(avail.width() * 0.96)), min(820, int(avail.height() * 0.94)))
         self._icons: dict = {}
+        self.page_stats = QLabel("")
+        self.page_stats.setStyleSheet("color:#9fb3c8; padding-right:10px;")
+        self.statusBar().addPermanentWidget(self.page_stats)
         self.chars: list[dict] = []
         self.orphans: list[dict] = []   # 删掉字以后留下的空框（只画，不参与文字）
         self.lines: list[dict] = []
         self.cur_page: dict | None = None
         self.cur_positions: list[int] = []
         self.dirty = False
+        # 框字绑定：开=删框也删字、加框补占位；关=框只是图片标注，不动文本
+        self.box_bound = db.get_setting("box_char_bound", "1") == "1"
         self.edit_mode = False
         self.history: list[tuple[str, int]] = []
         self._undo: list[tuple[str, list[dict]]] = []
@@ -545,6 +552,12 @@ class MainWindow(QMainWindow):
         m_page.addAction(act_charmodel)
         m_page.addAction(act_repair)
         m_page.addAction(act_strip)
+        act_bind = QAction("框字绑定（删框同时删字、加框补占位）", self)
+        act_bind.setCheckable(True)
+        act_bind.setChecked(self.box_bound)
+        act_bind.toggled.connect(self.set_box_bound)
+        self.act_bind = act_bind
+        m_page.addAction(act_bind)
         m_page.addAction(act_az)
         m_page.addSeparator()
         m_page.addAction(act_confirm)
@@ -663,9 +676,10 @@ class MainWindow(QMainWindow):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["日记本 / 页"])
         self.tree.setMinimumWidth(250)
-        self.tree.setIconSize(QSize(40, 52))
+        self.tree.setIconSize(QSize(30, 40))
+        self.tree.setIndentation(14)
         self.tree.setUniformRowHeights(False)
-        self.tree.setColumnWidth(0, 200)
+        self.tree.setColumnWidth(0, 175)
         self.tree.header().setStretchLastSection(True)
         self.tree.currentItemChanged.connect(self.on_tree_select)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -878,39 +892,58 @@ class MainWindow(QMainWindow):
         self._update_lock_label()
         self.tree.blockSignals(True)
         self.tree.clear()
-        groups: dict[str, QTreeWidgetItem] = {}
+        years: dict[str, QTreeWidgetItem] = {}
+        terms: dict[tuple[str, str], QTreeWidgetItem] = {}
+        months: dict[tuple[str, str, str], QTreeWidgetItem] = {}
+        days: dict[tuple[str, str, str, str], QTreeWidgetItem] = {}
+
+        def node(parent, label, data):
+            it = QTreeWidgetItem([label])
+            it.setData(0, Qt.UserRole, data)
+            if parent is None:
+                self.tree.addTopLevelItem(it)
+            else:
+                parent.addChild(it)
+            return it
+
         for b in db.books():
-            pages = db.pages_of(b["id"])
-            year = b["year"]
-            if not year:
-                # 新建本子时只填了学期，年份从页面的日期里推
-                for p in pages:
-                    if p["date"]:
-                        year = p["date"][:4]
-                        break
-            gkey = f"{year or '年份未知'} 年"
-            if b["term"]:
-                gkey += f" · {b['term']}"
-            gi = groups.get(gkey)
-            if gi is None:
-                gi = QTreeWidgetItem([gkey])
-                gi.setData(0, Qt.UserRole, ("group", gkey))
-                self.tree.addTopLevelItem(gi)
-                groups[gkey] = gi
-            it = QTreeWidgetItem([f"{b['title']}（{db.one('SELECT COUNT(*) c FROM pages WHERE book_id=?', (b['id'],))['c']} 页）"])
-            it.setData(0, Qt.UserRole, ("book", b["id"]))
-            gi.addChild(it)
-            for p in db.pages_of(b["id"]):
-                if not self._filter_hit(p):
-                    continue
-                mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "· ")
+            pages = [p for p in db.pages_of(b["id"]) if self._filter_hit(p)]
+            if not pages:
+                continue
+            year = b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else "")
+            term = b["term"] or "未分学期"
+            ykey = year or "年份未知"
+            yi = years.get(ykey)
+            if yi is None:
+                yi = node(None, f"{ykey} 年", ("group", ykey))
+                years[ykey] = yi
+            tkey = (ykey, term)
+            ti = terms.get(tkey)
+            if ti is None:
+                ti = node(yi, term, ("term", term))
+                terms[tkey] = ti
+            # 页按日期分月/日；没有日期的进「未标日期」
+            for p in sorted(pages, key=lambda x: (x["date"] or "9999", x["page_no"])):
+                d = p["date"] or ""
+                if len(d) >= 10:
+                    mk, dk = d[:7], d
+                    mi = months.get((ykey, term, mk))
+                    if mi is None:
+                        mi = node(ti, f"{int(mk[5:7])} 月", ("month", mk))
+                        months[(ykey, term, mk)] = mi
+                    di = days.get((ykey, term, dk))
+                    if di is None:
+                        di = node(mi, dk[5:].replace("-", "."), ("day", dk))
+                        days[(ykey, term, dk)] = di
+                    parent = di
+                else:
+                    parent = node(ti, "未标日期", ("undated", term)) if ("undated", term) not in terms else terms[("undated", term)]
+                    if ("undated", term) not in terms:
+                        terms[("undated", term)] = parent
+                mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "")
                 if p["star"]:
-                    mark = "★" + mark.strip() + " " if mark.strip() else "★ "
-                date = (p["date"] or "")
-                short = date[5:].replace("-", ".") if len(date) >= 10 else ""
-                # 年份在分组标题上，这里只留 月.日，列才不会被挤到省略号
-                label = (f"{mark}{short} · 第 {p['page_no']} 页" if short
-                         else f"{mark}第 {p['page_no']} 页")
+                    mark = "★ " + mark.replace("★ ", "")
+                label = f"{mark}第 {p['page_no']} 页"
                 ch = QTreeWidgetItem([label])
                 ch.setData(0, Qt.UserRole, ("page", p["id"]))
                 icon = self._page_icon(p["id"], p["status"])
@@ -920,14 +953,25 @@ class MainWindow(QMainWindow):
                     ch.setForeground(0, QColor(120, 210, 150))
                 elif p["status"] == "special":
                     ch.setForeground(0, QColor(240, 180, 90))
-                it.addChild(ch)
-            if self.tree_filter.text().strip() and it.childCount() == 0:
-                gi.removeChild(it)  # 这本书没有命中的页，筛选时整本不显示
-        if self.tree_filter.text().strip():
-            for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
-                g = self.tree.topLevelItem(i)
-                if g.childCount() == 0:
-                    self.tree.takeTopLevelItem(i)
+                parent.addChild(ch)
+
+        # 日节点标上页数：「01.29 · 3 页」
+        for di in days.values():
+            n = di.childCount()
+            if n > 1:
+                di.setText(0, f"{di.text(0)} · {n} 页")
+
+        def prune(it: QTreeWidgetItem) -> int:
+            for i in range(it.childCount() - 1, -1, -1):
+                c = it.child(i)
+                if prune(c) == 0 and (c.data(0, Qt.UserRole) or ("",))[0] in ("term", "month", "day", "undated", "group"):
+                    it.takeChild(i)
+            return it.childCount()
+
+        for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
+            g = self.tree.topLevelItem(i)
+            if prune(g) == 0:
+                self.tree.takeTopLevelItem(i)
         self.tree.expandAll()
         self.tree.blockSignals(False)
 
@@ -1084,6 +1128,7 @@ class MainWindow(QMainWindow):
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         self.text.set_page_text(text)
+        self._update_page_stats(text)
         self.dirty = False
         self._apply_locks(page)
         self._update_page_label()
@@ -1512,6 +1557,20 @@ class MainWindow(QMainWindow):
             return self.image.current
         return self.char_at_pos(self.text.cursor_pos())
 
+    def _update_page_stats(self, text: str) -> None:
+        boxes = 0
+        for c in self.chars:
+            if c.get("punct") or c.get("st") in ("nobox", "figure"):
+                continue
+            if c.get("x1", 0) - c.get("x0", 0) > 1:
+                boxes += 1
+        plain = "".join(text.split())
+        words = len(re.findall(r"[A-Za-z]+(?:['\u2019-][A-Za-z]+)*", text))
+        diff = boxes - len(plain)
+        tip = "" if diff == 0 else f"  ⚠ 框比字{'多' if diff > 0 else '少'} {abs(diff)}"
+        self.page_stats.setText(f"框 {boxes} · 字 {len(plain)} · 词 {words}{tip}")
+        self.page_stats.setStyleSheet("" if diff == 0 else "color:#e8a33d;")
+
     def refresh_view(self, cursor: int | None = None, select: int | None = None) -> None:
         text, positions, _ = build_text(self.chars)
         self.cur_positions = positions
@@ -1519,6 +1578,7 @@ class MainWindow(QMainWindow):
         self.image.set_chars(self.chars)
         self.text.set_page_text(text)
         self.text.set_cursor_pos(min(pos, len(text)))
+        self._update_page_stats(text)
         if select is not None and 0 <= select < len(self.chars):
             self.image.select(select)
             self.text.highlight(self.cur_positions[select], 1)
@@ -2419,6 +2479,27 @@ class MainWindow(QMainWindow):
         if not self.cur_page:
             return
         self._snapshot()
+        if not self.box_bound:
+            # 绑定关：框只是图片上的标注，不往正文里塞字
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            idx = len(self.chars)
+            line = len({c.get("line", 0) for c in self.chars})
+            for i, c in enumerate(self.chars):
+                if c.get("st") == "figure":
+                    continue
+                if c["y0"] - 20 <= cy <= c["y1"] + 20:
+                    line = c.get("line", 0)
+                    if cx < (c["x0"] + c["x1"]) / 2:
+                        idx = i
+                        break
+            ch = {"t": "", "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                  "line": line, "st": "notxt"}
+            self.chars.insert(idx, ch)
+            db.add_edit(self.cur_page["id"], idx, "add_box_notxt", "", "")
+            self.dirty = True
+            self.refresh_view(select=idx)
+            self.status.setText("框字绑定关：只加框，正文没动")
+            return
         text, ok = QInputDialog.getText(self, "补一个字", "这里写的是什么字？（可留空占位）")
         if not ok:
             return
@@ -3011,6 +3092,12 @@ class MainWindow(QMainWindow):
         ]
         QMessageBox.information(self, "关于", "\n".join(lines))
 
+    def set_box_bound(self, on: bool) -> None:
+        self.box_bound = bool(on)
+        db.set_setting("box_char_bound", "1" if on else "0")
+        self.status.setText("框字绑定：开（删框会删字）" if on
+                            else "框字绑定：关（删框只删框，文字不动）")
+
     def del_key(self) -> None:
         if self._boxes_locked_hint():
             return
@@ -3021,9 +3108,12 @@ class MainWindow(QMainWindow):
         """Del：编辑截取里删掉所有选中的框，平时只删当前框——都不动右边文字。"""
         if self.image.multi_mode and self.image.multi_indices():
             n = self.drop_multi()
-            self.status.setText(f"删掉 {n} 个框，文字都还在")
+            self.status.setText(f"删掉 {n} 个框" + ("（文字一起删了）" if self.box_bound else "，文字没动"))
             return
-        self.drop_char(self.current_idx())
+        if self.box_bound:
+            self.drop_char(self.current_idx())
+        else:
+            self.drop_box_keep_text(self.current_idx())
 
     def toggle_multi_mode(self, on: bool) -> None:
         """编辑截取：显示所有框，可框选多个一起删/切分。"""
@@ -3037,7 +3127,10 @@ class MainWindow(QMainWindow):
             return 0
         self._snapshot()
         for i in reversed(idxs):
-            self.drop_char(i)
+            if self.box_bound:
+                self.drop_char(i)
+            else:
+                self.drop_box_keep_text(i)
         self.image.multi.clear()
         self.image.set_multi_mode(True)
         return len(idxs)

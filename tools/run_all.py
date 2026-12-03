@@ -30,6 +30,7 @@ TESTS = [
     "test_undo.py",
     "test_backup.py",
     "test_del_header.py",
+    "test_bind.py",
     "stress_edit.py",
     "func_test.py",
 ]
