@@ -284,12 +284,31 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
         boxes = [(int(ln["x0"]), int(ln["y0"]), int(ln["x1"]), int(ln["y1"]))
                  for ln in stored]
 
+    # 纸张上有多少行？（墨迹投影）
+    try:
+        ink = layout.strip_rules(img, layout._ink(img))
+        paper_lines = len(layout.find_bands(ink))
+    except Exception:
+        paper_lines = 0
+    if paper_lines >= 3 and n * 1.5 < paper_lines:
+        # 文字被挤成了远少于实际行数的「大段」，再排只会把框拉成横条
+        raise RuntimeError(
+            f"这一页的文字只剩 {n} 行，纸上有 {paper_lines} 行——行结构已经乱了，"
+            "重跑框救不回来。请用「重跑 OCR」重建这一页（会覆盖这页的手改文字）。")
+
     page_new = layout.split_page(img, str(page_image_path(pid)), True, line_texts,
                                  ref_boxes=boxes)
     # split_page 可能因为行内字数和框数对不上而挪字，这里再兜一次：
     got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
     if got != "".join(line_texts):
         return          # 宁可不动，也绝不改字
+    hs = sorted(c["y1"] - c["y0"] for c in
+                (c for ln in page_new["lines"] for c in ln["chars"])
+                if c.get("x1", 0) > c.get("x0", 0))
+    if hs and paper_lines >= 3:
+        want = (img.shape[0] / paper_lines)
+        if hs[len(hs) // 2] > want * 1.8:
+            raise RuntimeError("重排出来的框比行高还高一截，这一页先别重排，改用「重跑 OCR」。")
     save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")
 
 
