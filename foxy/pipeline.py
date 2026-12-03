@@ -157,6 +157,40 @@ def save_layout(pid: str, page: dict, engine: str = "", date: str = "") -> None:
             db.save_page(pid, note=(old + ("\n" if old else "") + warn).strip())
 
 
+def _drop_header_lines(lines: list[str], keep: str) -> list[str]:
+    """我们自己的文字里没有页首 Date/Page 行时，识别结果里的那一行也去掉。"""
+    if "Date" in keep[:60] or "日期" in keep[:60]:
+        return lines
+    import re as _re
+    return [ln for ln in lines if not _re.match(r"^\s*(Date|日期)\s*[:：]", ln)]
+
+
+def _split_text_by_ocr(text: str, lines: list[str]) -> list[str] | None:
+    """按 OCR 的行边界切我们自己的文字（difflib 对齐，不增删一个字）。"""
+    import difflib
+
+    joined = "".join(lines)
+    if not joined:
+        return None
+    sm = difflib.SequenceMatcher(None, text, joined, autojunk=False)
+    mp: list[int | None] = [None] * (len(joined) + 1)
+    for _tag, i1, _i2, j1, j2 in sm.get_opcodes():
+        for j in range(j1, j2):
+            mp[j] = i1 + (j - j1)
+    bounds = [0]
+    acc = 0
+    for ln in lines[:-1]:
+        acc += len(ln)
+        pos = mp[acc] if acc < len(mp) else None
+        if pos is None:
+            return None
+        bounds.append(pos)
+    bounds.append(len(text))
+    if any(bounds[i] > bounds[i + 1] for i in range(len(bounds) - 1)):
+        return None
+    return [text[bounds[i]:bounds[i + 1]] for i in range(len(lines))]
+
+
 def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
     """重跑 OCR。
 
@@ -173,12 +207,22 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
         keep = "".join(c.get("t", "") for c in page.get("chars") or [])
         if not keep:
             raise RuntimeError("这一页没有文字可以保留")
-        chunks = _split_text_by_widths(keep, [max(1, len(x)) for x in lines])
+        kept_lines = _drop_header_lines(lines, keep)
+        chunks = _split_text_by_ocr(keep, kept_lines) or _split_text_by_widths(
+            keep, [max(1, len(x)) for x in kept_lines])
         cache = page_image_path(pid)
         if not Path(cache).exists():
             layout.render_page(page["image_path"], str(cache))
         img = layout.imread_gray(str(cache))
-        page_new = layout.split_page(img, str(cache), True, chunks)
+        page_new = None
+        if chunks and len(chunks) == len(kept_lines):
+            try:
+                page_new = azalign.layout_from_azure(
+                    str(cache), chunks, int(page.get("width") or img.shape[1]))
+            except Exception:  # noqa: BLE001
+                page_new = None
+        if page_new is None:
+            page_new = layout.split_page(img, str(cache), True, chunks)
         got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
         if got != keep:
             raise RuntimeError("按新行结构重排时文字对不上，已放弃（没有写入）")
