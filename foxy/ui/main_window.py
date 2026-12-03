@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         act_unknown = QAction("无法确认", self)
         act_unknown.setShortcut("Ctrl+U")
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
-        act_del = QAction("删掉这个框", self)
+        act_del = QAction("删掉这个字（框和文字一起）", self)
         self.act_del = act_del
         act_del.setShortcut("Del")
         # 只在图片区生效：焦点在右边文本框时，Del 应该老实删字，不能偷偷删框
@@ -475,6 +475,9 @@ class MainWindow(QMainWindow):
         act_star.triggered.connect(self.toggle_star_page)
         act_special = QAction("标记本页为特殊", self)
         act_special.triggered.connect(self.mark_special)
+        act_strip = QAction("去掉页首表头（Date/Page/星期那行）…", self)
+        act_strip.triggered.connect(self.strip_header)
+        self.act_strip = act_strip
         act_del_page = QAction("删除这一页…", self)
         act_del_page.triggered.connect(self._delete_current_page)
 
@@ -541,6 +544,7 @@ class MainWindow(QMainWindow):
         m_page.addAction(act_redo_book)
         m_page.addAction(act_charmodel)
         m_page.addAction(act_repair)
+        m_page.addAction(act_strip)
         m_page.addAction(act_az)
         m_page.addSeparator()
         m_page.addAction(act_confirm)
@@ -2464,6 +2468,46 @@ class MainWindow(QMainWindow):
         self.refresh_view(select=idx - 1)
         self.status.setText(f"已合并：保留「{a['t']}」，原为「{before}」")
 
+    def drop_char(self, idx: int) -> None:
+        """Del：把这一格连同右边的字一起删掉，后面的框自然前移。
+
+        以前 Del 只删框留着字，删掉表头两个框后正文还留着「周日」，
+        后面每个框都错位——这是他的原话里最烦的一条。
+        """
+        if not (0 <= idx < len(self.chars)):
+            return
+        self._snapshot()
+        t = self.chars[idx].get("t", "")
+        self.chars.pop(idx)
+        db.add_edit(self.cur_page["id"], idx, "del_char", t, "")
+        self.dirty = True
+        self.refresh_view(select=min(idx, len(self.chars) - 1))
+        self.status.setText(f"已删掉「{t}」和它的框（Ctrl+Z 可退）")
+
+    def strip_header(self) -> None:
+        """一键去掉页首表头（Date/Page/星期/日期那行）。"""
+        if not self.chars:
+            return
+        line0 = min(int(c.get("line", 0)) for c in self.chars)
+        head = [i for i, c in enumerate(self.chars) if int(c.get("line", 0)) == line0]
+        text = "".join(self.chars[i].get("t", "") for i in head)
+        if not re.search(r"(?i)date|page|周[一二三四五六日天]|星期", text):
+            self.status.setText("第一行不像表头，没有动")
+            return
+        if QApplication.platformName() != "offscreen" and QMessageBox.question(
+            self, "去掉页首表头",
+            f"要删掉第一行的 {len(head)} 个字吗？\n\n{text}\n\n日期本身仍记在页面属性里。",
+        ) != QMessageBox.Yes:
+            return
+        self._snapshot()
+        for i in reversed(head):
+            t = self.chars[i].get("t", "")
+            self.chars.pop(i)
+            db.add_edit(self.cur_page["id"], i, "strip_header", t, "")
+        self.dirty = True
+        self.refresh_view(select=0)
+        self.status.setText(f"去掉表头 {len(head)} 个字")
+
     def drop_box(self, idx: int) -> None:
         if self._boxes_locked_hint():
             return
@@ -2979,7 +3023,7 @@ class MainWindow(QMainWindow):
             n = self.drop_multi()
             self.status.setText(f"删掉 {n} 个框，文字都还在")
             return
-        self.drop_box_keep_text(self.current_idx())
+        self.drop_char(self.current_idx())
 
     def toggle_multi_mode(self, on: bool) -> None:
         """编辑截取：显示所有框，可框选多个一起删/切分。"""
@@ -2993,7 +3037,7 @@ class MainWindow(QMainWindow):
             return 0
         self._snapshot()
         for i in reversed(idxs):
-            self.drop_box_keep_text(i)
+            self.drop_char(i)
         self.image.multi.clear()
         self.image.set_multi_mode(True)
         return len(idxs)
