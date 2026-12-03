@@ -67,6 +67,7 @@ class ImageView(QGraphicsView):
         self.rects = []
         self.current = -1
         self.pix_item = None
+        self._pic_rect = QRectF()
 
     def set_page(self, image_path: str, chars: list[dict],
                  orphans: list[dict] | None = None) -> None:
@@ -75,7 +76,11 @@ class ImageView(QGraphicsView):
         self.current = -1
         img = QImage(image_path)
         self.pix_item = self.scene_.addPixmap(QPixmap.fromImage(img))
-        self.scene_.setSceneRect(QRectF(img.rect()))
+        # 页边也可能有字：场景比图片各向外扩三分之一页，中键就能把边缘拖到视野中间
+        self._pic_rect = QRectF(img.rect())
+        mx = self._pic_rect.width() / 3.0
+        my = self._pic_rect.height() / 3.0
+        self.scene_.setSceneRect(self._pic_rect.adjusted(-mx, -my, mx, my))
         self.set_chars(chars)
         self._draw_orphans(orphans or [])
         self.fit_width()
@@ -200,8 +205,10 @@ class ImageView(QGraphicsView):
     def fit_width(self) -> None:
         if self.pix_item:
             self.reset_rotation()
-            self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
+            # 按「图片」适配，不按扩大后的场景，否则会被外扩区域带着缩小
+            self.fitInView(self._pic_rect, Qt.KeepAspectRatio)
             self.scale(0.98, 0.98)
+            self.centerOn(self._pic_rect.center())
     def mousePressEvent(self, ev):
         if ev.button() == Qt.MiddleButton:
             # 中键平移：像 CAD 一样，不会误选到框
