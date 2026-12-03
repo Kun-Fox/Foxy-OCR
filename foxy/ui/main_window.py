@@ -3020,11 +3020,19 @@ class MainWindow(QMainWindow):
             return
         if not self.cur_page:
             return
-        if QMessageBox.question(self, "重跑整页", "会覆盖本页的文本与框，继续？") != QMessageBox.Yes:
+        box = QMessageBox(self)
+        box.setWindowTitle("重跑 OCR")
+        box.setText("这次识别会给出一套新的行结构和字框。\n文字要不要一起覆盖？")
+        b_chars = box.addButton("文字也覆盖", QMessageBox.AcceptRole)
+        b_box = box.addButton("只重建框（保留文字）", QMessageBox.ActionRole)
+        box.addButton("取消", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is None or box.clickedButton() not in (b_chars, b_box):
             return
         db.backup_db("pre-redo-ocr")
         try:
-            pipeline.redo_ocr(self.cur_page["id"])
+            pipeline.redo_ocr(self.cur_page["id"],
+                              layout_only=(box.clickedButton() is b_box))
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "失败", str(e))
             return
