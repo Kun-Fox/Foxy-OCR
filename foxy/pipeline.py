@@ -191,7 +191,8 @@ def _split_text_by_ocr(text: str, lines: list[str]) -> list[str] | None:
     return [text[bounds[i]:bounds[i + 1]] for i in range(len(lines))]
 
 
-def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
+def redo_ocr(pid: str, progress=None, layout_only: bool = False,
+             layout_engine: str = "azure") -> None:
     """重跑 OCR。
 
     layout_only=True：只借这次识别的「行结构」，文字一个字都不动——
@@ -215,7 +216,7 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
             layout.render_page(page["image_path"], str(cache))
         img = layout.imread_gray(str(cache))
         page_new = None
-        if chunks and len(chunks) == len(kept_lines):
+        if layout_engine == "azure" and chunks and len(chunks) == len(kept_lines):
             try:
                 page_new = azalign.layout_from_azure(
                     str(cache), chunks, int(page.get("width") or img.shape[1]))
@@ -229,7 +230,7 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
         got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
         if got != keep:
             raise RuntimeError("按新行结构重排时文字对不上，已放弃（没有写入）")
-        save_layout(pid, page_new, engine="layout-only",
+        save_layout(pid, page_new, engine=f"layout-only:{layout_engine}",
                     date=page.get("date") or "")
         return
     out = page_image_path(pid)
