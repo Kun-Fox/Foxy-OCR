@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import azlayout, config, db, det, layout, ocr
+from . import azalign, azlayout, config, db, det, layout, ocr
 from .config import CACHE_DIR  # noqa: F401  （保持对外接口不变）
 
 DATE_RE = re.compile(r"(20\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})")
@@ -219,7 +219,10 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False) -> None:
             try:
                 page_new = azalign.layout_from_azure(
                     str(cache), chunks, int(page.get("width") or img.shape[1]))
-            except Exception:  # noqa: BLE001
+            except Exception as _e:  # noqa: BLE001
+                import os as _os, traceback as _tb
+                if _os.environ.get("FOXY_DEBUG_AZ"):
+                    _tb.print_exc()
                 page_new = None
         if page_new is None:
             page_new = layout.split_page(img, str(cache), True, chunks)
