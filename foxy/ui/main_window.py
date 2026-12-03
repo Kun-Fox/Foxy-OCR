@@ -915,12 +915,12 @@ class MainWindow(QMainWindow):
                 continue
             # 年按「这一页的日期」归，不按本子归：一本很可能跨年
             #（比如 2022-09 到 2023-02 的一本），按页归年才能两边都检索到。
-            base_year = b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else "")
+            base_year = str(b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else ""))
             term = b["term"] or "未分学期"
             # 页按日期分月/日；没有日期的进「未标日期」
             for p in sorted(pages, key=lambda x: (x["date"] or "9999", x["page_no"])):
                 d = p["date"] or ""
-                ykey = (d[:4] if len(d) >= 4 else "") or base_year or "年份未知"
+                ykey = str((d[:4] if len(d) >= 4 else "") or base_year or "年份未知")
                 yi = years.get(ykey)
                 if yi is None:
                     yi = node(None, f"{ykey} 年", ("group", ykey))
