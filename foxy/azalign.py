@@ -20,7 +20,8 @@ def rows_of(image_path: str) -> list[dict]:
         if len(cs) < 2:
             continue
         joined = "".join(c for c, _b in cs)
-        if joined.lower().startswith("date") or joined.lower().startswith("page"):
+        low = joined.lower()
+        if "date" in low or "page" in low or __import__("re").search(r"\d{4}\s*[.．]", joined):
             continue
         ys = [b[1] for _c, b in cs]
         ye = [b[3] for _c, b in cs]
@@ -29,6 +30,13 @@ def rows_of(image_path: str) -> list[dict]:
                      "x0": float(min(xs)), "x1": float(max(xs)),
                      "chars": cs})
     rows.sort(key=lambda r: r["y0"])
+    if rows:
+        import cv2
+
+        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        h = img.shape[0] if img is not None else 4000
+        top = h * 0.10
+        rows = [r for r in rows if r["y1"] >= top]
     return rows
 
 
@@ -90,16 +98,20 @@ def layout_from_azure(image_path: str, chunks: list[str], width: int) -> dict | 
             prev = match[k - 1] if k else None
             nxt = match[k + 1] if k + 1 < len(match) else None
             if prev is not None and nxt is not None:
-                y0 = (rows[prev]["y0"] + rows[nxt]["y0"]) / 2
-                y1 = (rows[prev]["y1"] + rows[nxt]["y1"]) / 2
+                g0, g1 = rows[prev]["y1"], rows[nxt]["y0"]
+                span = max(8.0, g1 - g0)
+                y0, y1 = g0 + span * 0.12, g1 - span * 0.12
             elif prev is not None:
                 y0, y1 = rows[prev]["y0"], rows[prev]["y1"]
             elif nxt is not None:
                 y0, y1 = rows[nxt]["y0"], rows[nxt]["y1"]
             else:
                 return None
-            w = width
-            cs = [(ch, (w * 0.06, y0, w * 0.94, y1)) for ch in txt]
+            ref = rows[prev] if prev is not None else rows[nxt]
+            xa, xb = ref["x0"], ref["x1"]
+            step = max(4.0, (xb - xa) / max(1, len(txt)))
+            cs = [(ch, (int(xa + i * step), y0, int(xa + (i + 1) * step), y1))
+                  for i, ch in enumerate(txt)]
             row = {"y0": y0, "y1": y1}
         else:
             row = rows[int(ri)]
