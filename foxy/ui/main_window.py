@@ -294,6 +294,12 @@ class MainWindow(QMainWindow):
         self.act_store_page = QAction("整页入库（全部字）", self)
         self.act_store_page.setToolTip("把这一页所有改好的字切图存进字库（同字只存一次）")
         self.act_store_page.triggered.connect(lambda: self._store_page_chars(all_chars=True))
+        self.act_store_all = QAction("入库时同页同字存多张", self)
+        self.act_store_all.setCheckable(True)
+        self.act_store_all.setToolTip("打开后：同一页里重复出现的字，每出现一次存一张；关着只存第一张")
+        self.act_store_all.setChecked(db.get_setting("store_all_chars", "0") == "1")
+        self.act_store_all.toggled.connect(
+            lambda on: db.set_setting("store_all_chars", "1" if on else "0"))
         act_confirm = QAction("完成本页校对", self)
         self.act_confirm = act_confirm
         act_confirm.setShortcut("Ctrl+Enter")
@@ -600,6 +606,7 @@ class MainWindow(QMainWindow):
         m_lib = mb.addMenu("字库(&L)")
         m_lib.addAction(act_libwin)
         m_lib.addAction(self.act_store_page)
+        m_lib.addAction(self.act_store_all)
         m_lib.addSeparator()
         m_lib.addAction(act_lib_confirm_action)
         m_lib.addAction(self.act_autolib)
@@ -1520,9 +1527,10 @@ class MainWindow(QMainWindow):
                 continue
             if not all_chars and c.get("st", "ok") != "ok":
                 continue
-            if ch in seen:
-                continue
-            seen.add(ch)
+            if db.get_setting("store_all_chars", "0") != "1":
+                if ch in seen:
+                    continue
+                seen.add(ch)
             out = CROP_DIR / f"{self.cur_page['id']}_{i}_{ord(ch[0]):x}.png"
             try:
                 if not pipeline.crop_char(img, c, str(out)):
