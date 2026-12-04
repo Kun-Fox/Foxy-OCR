@@ -104,6 +104,7 @@ class ImageView(QGraphicsView):
         for r in self.rects:
             self.scene_.removeItem(r)
         self.rects = []
+        self._chars = [dict(c) for c in chars]
         for i, c in enumerate(chars):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
@@ -279,6 +280,27 @@ class ImageView(QGraphicsView):
                        (r.left(), r.bottom()), (r.right(), r.bottom())):
             painter.drawRect(QRectF(cx - size / 2, cy - size / 2, size, size))
         painter.setBrush(Qt.NoBrush)
+        # 选中的框旁边挂一个「这个框是哪个字」的小标签，留出间距免得压住字
+        txt = ""
+        if self.current < len(getattr(self, "_chars", [])):
+            txt = (self._chars[self.current].get("t") or "").strip()
+        if txt:
+            f = painter.font()
+            f.setPixelSize(max(11, int(20 / max(0.05, self.transform().m11()))))
+            painter.setFont(f)
+            tag = txt[:6]
+            w = len(tag) * f.pixelSize() + 10
+            h = f.pixelSize() + 8
+            gap = max(6, int(10 / max(0.05, self.transform().m11())))
+            x, y = r.left(), r.top() - gap - h
+            if y < 0:
+                y = r.bottom() + gap
+            painter.setPen(QPen(QColor(90, 90, 90, 220), 1))
+            painter.setBrush(QColor(255, 246, 200, 235))
+            painter.drawRect(QRectF(x, y, w, h))
+            painter.setPen(QColor(20, 20, 20))
+            painter.drawText(QRectF(x + 5, y + 2, w - 8, h - 4), Qt.AlignLeft | Qt.AlignVCenter, tag)
+            painter.setBrush(Qt.NoBrush)
 
     def _hit_char(self, pos) -> int:
         """点选要准：优先取「真的包含这个点、且面积最小」的框。
