@@ -2947,15 +2947,24 @@ class MainWindow(QMainWindow):
         dlg.setWindowModality(Qt.WindowModal)
         worker = ImportWorker(book_id, todo, self)
         worker.progress.connect(lambda s: dlg.setLabelText(s))
-        worker.done.connect(lambda n, errs: (dlg.close(), self.reload_tree(),
-                                             self._import_done(n, skipped, errs)))
+        worker.done.connect(lambda n, errs: (dlg.close(), self._import_done(n, skipped, errs, book_id)))
         worker.failed.connect(lambda e: (dlg.close(), QMessageBox.critical(self, "导入失败", e)))
         dlg.canceled.connect(worker.stop)
         worker.start()
         dlg.exec()
 
-    def _import_done(self, n: int, skipped: int, errs: list) -> None:
+    def _import_done(self, n: int, skipped: int, errs: list, book_id: str = "") -> None:
+        # 新导的页大多没写日期。按页序把空白日期补成上一页的，目录才不会散成「未标日期」
+        filled = 0
+        if book_id and db.get_setting("auto_fill_dates", "1") == "1":
+            try:
+                filled = db.fill_missing_dates(book_id)
+            except Exception:  # noqa: BLE001
+                filled = 0
+        self.reload_tree()
         msg = f"导入 {n} 页"
+        if filled:
+            msg += f"（{filled} 页日期按上一页推定）"
         if skipped:
             msg += f"，跳过 {skipped} 张重复"
         if errs:
