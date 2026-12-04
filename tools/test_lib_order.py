@@ -1,4 +1,4 @@
-"""字库：默认 A-Z 拼音序；同页同字是否存多张由设置决定。"""
+"""字库：默认 A-Z 拼音序；同页同字按「字形」去重（不同写法要留）。"""
 import os
 import shutil
 import sys
@@ -30,11 +30,19 @@ def check(name, cond):
 
 
 lv = LibraryDialog()
-check("字库默认按拼音 A-Z", "拼音" in lv.order.currentText(), )
+check("字库默认按拼音 A-Z", "拼音" in lv.order.currentText())
 check("_mode() 是 pinyin", lv._mode() == "pinyin")
 
 pipeline.crop_char = lambda *a, **k: True
-pipeline.dhash = lambda *a, **k: "f" * 16
+_counter = {"n": 0}
+
+
+def _dhash_uniq(*a, **k):
+    _counter["n"] += 1
+    return "ffffffffffffffff" if _counter["n"] % 2 else "0000000000000000"
+
+
+pipeline.dhash = _dhash_uniq
 
 w = MainWindow()
 b = db.add_book("字库存量")
@@ -46,15 +54,21 @@ db.save_page(db.add_page(b, 1, "", src="x"), lines=[], chars=chars)
 pid = db.pages_of(b)[0]["id"]
 w.load_page(pid)
 
-db.set_setting("store_all_chars", "0")
+# 每个框的 dHash 都不一样 = 三种不同写法 → 都该留
 w._store_page_chars(all_chars=True)
-n_dedup = len(db.search_chars("一"))
-check("默认同页同字只存一张", n_dedup == 1, )
+check("同字不同写法都入库", len(db.search_chars("一")) == 2)
 
-db.set_setting("store_all_chars", "1")
+# 全页复用同一个 dHash = 同一写法 → 只留一张
+pipeline.dhash = lambda *a, **k: "1234567890abcdef"
+db2 = db.add_book("字库存量2")
+chars2 = []
+for i, t in enumerate("一一一"):
+    chars2.append({"t": t, "x0": 100 + i * 70, "x1": 160 + i * 70,
+                   "y0": 200, "y1": 260, "line": 0, "st": "fixed"})
+db.save_page(db.add_page(db2, 1, "", src="x"), lines=[], chars=chars2)
+w.load_page(db.pages_of(db2)[0]["id"])
 w._store_page_chars(all_chars=True)
-n_all = len(db.search_chars("一"))
-check("打开开关后同字存多张", n_all == 3, )
+check("同一写法只存一张", len(db.search_chars("一")) == 3)
 
 print("\nALL PASS" if not failed else f"\nFAILED: {failed}")
 sys.exit(1 if failed else 0)
