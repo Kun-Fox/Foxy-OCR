@@ -1472,6 +1472,13 @@ class MainWindow(QMainWindow):
             self.save_now()
             self.status.setText("已自动保存")
 
+    @staticmethod
+    def _hamming(a: str, b: str) -> int:
+        """两个 dHash 十六进制串的汉明距离（长度不同按最大算）。"""
+        if not a or not b or len(a) != len(b):
+            return 64
+        return bin(int(a, 16) ^ int(b, 16)).count("1")
+
     def _sync_confirm_label(self) -> None:
         """「完成本页校对」是个开关：已完成时显示成「取消已完成」。"""
         done = (self.cur_page or {}).get("status") == "done"
@@ -1511,7 +1518,11 @@ class MainWindow(QMainWindow):
             self.goto_next_unconfirmed()
 
     def _store_page_chars(self, all_chars: bool = False) -> None:
-        """把本页的字切图入库（同一页同一个字只存一次）。
+        """把本页的字切图入库。
+
+        字库是为了攒「你写的这个字长什么样」的样本，好让以后遇到看不清的字
+        能按图找回自己写过的同一个字。手写同一个字每次都不一样，所以按
+        「字形」去重（dHash 差得够远就算另一种写法），不是按字面去重。
 
         all_chars=True：除标点和已删的框，其余全存（手动「整页入库」用）。
         """
@@ -1519,7 +1530,8 @@ class MainWindow(QMainWindow):
             return
         img = str(pipeline.page_image_path(self.cur_page["id"]))
         CROP_DIR.mkdir(parents=True, exist_ok=True)
-        seen = set()
+        seen: dict[str, list[str]] = {}
+        keep_per_char = int(db.get_setting("lib_keep_per_char", "3") or 3)
         n = 0
         for i, c in enumerate(self.chars):
             ch = (c.get("t") or "").strip()
@@ -1527,10 +1539,6 @@ class MainWindow(QMainWindow):
                 continue
             if not all_chars and c.get("st", "ok") != "ok":
                 continue
-            if db.get_setting("store_all_chars", "0") != "1":
-                if ch in seen:
-                    continue
-                seen.add(ch)
             out = CROP_DIR / f"{self.cur_page['id']}_{i}_{ord(ch[0]):x}.png"
             try:
                 if not pipeline.crop_char(img, c, str(out)):
@@ -1538,6 +1546,12 @@ class MainWindow(QMainWindow):
                 ph = pipeline.dhash(str(out))
                 if not ph:
                     continue
+                if db.get_setting("store_all_chars", "0") != "1":
+                    olds = seen.setdefault(ch, [])
+                    near = any(MainWindow._hamming(a, ph) < 8 for a in olds)
+                    if near or len(olds) >= keep_per_char:
+                        continue
+                    olds.append(ph)
                 db.add_char_image(ch, str(out), self.cur_page["id"], i, source="confirm", phash=ph)
                 n += 1
             except Exception:  # noqa: BLE001
