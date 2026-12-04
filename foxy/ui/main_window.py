@@ -291,7 +291,11 @@ class MainWindow(QMainWindow):
         act_charmodel = QAction("用字框模型重排…", self)
         act_charmodel.setToolTip("选一个自己训练的 YOLO 字框模型，用它重排本页字框（文字不动）")
         act_charmodel.triggered.connect(self.pick_char_model)
+        self.act_store_page = QAction("整页入库（全部字）", self)
+        self.act_store_page.setToolTip("把这一页所有改好的字切图存进字库（同字只存一次）")
+        self.act_store_page.triggered.connect(lambda: self._store_page_chars(all_chars=True))
         act_confirm = QAction("完成本页校对", self)
+        self.act_confirm = act_confirm
         act_confirm.setShortcut("Ctrl+Enter")
         act_confirm.triggered.connect(self.confirm_page)
         self.act_lock_text = QAction("锁定文字（只读）", self)
@@ -305,6 +309,7 @@ class MainWindow(QMainWindow):
         act_edit = QAction("框编辑模式", self)
         act_edit.setCheckable(True)
         act_edit.toggled.connect(self.toggle_edit_mode)
+        act_edit.setVisible(False)   # 框编辑是默认行为，不再需要开关
         act_save = QAction("保存", self)
         act_save.setShortcut(QKeySequence.Save)
         act_save.triggered.connect(self.save_now)
@@ -594,6 +599,7 @@ class MainWindow(QMainWindow):
 
         m_lib = mb.addMenu("字库(&L)")
         m_lib.addAction(act_libwin)
+        m_lib.addAction(self.act_store_page)
         m_lib.addSeparator()
         m_lib.addAction(act_lib_confirm_action)
         m_lib.addAction(self.act_autolib)
@@ -689,6 +695,16 @@ class MainWindow(QMainWindow):
         self.tree.customContextMenuRequested.connect(self.on_tree_menu)
 
         self.image = ImageView()
+
+        self.edit_mode = True
+
+        self.image.edit_mode = True
+
+        act_edit.blockSignals(True)
+
+        act_edit.setChecked(True)
+
+        act_edit.blockSignals(False)
         # Del 只挂在图片区：焦点在右边文本框时，Del 应该交给文本框正常删字
         self.image.setFocusPolicy(Qt.StrongFocus)
         self.image.addAction(self.act_del)
@@ -1449,8 +1465,23 @@ class MainWindow(QMainWindow):
             self.save_now()
             self.status.setText("已自动保存")
 
+    def _sync_confirm_label(self) -> None:
+        """「完成本页校对」是个开关：已完成时显示成「取消已完成」。"""
+        done = (self.cur_page or {}).get("status") == "done"
+        self.act_confirm.setText("取消「已完成」" if done else "完成本页校对")
+
     def confirm_page(self) -> None:
         if not self.cur_page:
+            return
+        if (self.cur_page.get("status") or "") == "done":
+            # 已确认的页可以撤回：发现还有框要改就取消「已完成」
+            self.save_now()
+            db.save_page(self.cur_page["id"], status="ok")
+            self.cur_page = db.load_page(self.cur_page["id"])
+            self.reload_tree()
+            done, total = self.book_progress()
+            self.status.setText(f"已取消「已完成」标记（{done}/{total}）")
+            self._sync_confirm_label()
             return
         left = sum(1 for c in self.chars if c.get("st") == "unknown")
         if left and self.isVisible() and db.get_setting("confirm_warn", "1") == "1":
@@ -1468,11 +1499,15 @@ class MainWindow(QMainWindow):
         self.reload_tree()
         done, total = self.book_progress()
         self.status.setText(f"本页已确认（{done}/{total}）")
+        self._sync_confirm_label()
         if db.get_setting("auto_next", "1") == "1":
             self.goto_next_unconfirmed()
 
-    def _store_page_chars(self) -> None:
-        """确认本页时，把这一页所有“已确认”的字切图入库（同一页同一个字只存一次）。"""
+    def _store_page_chars(self, all_chars: bool = False) -> None:
+        """把本页的字切图入库（同一页同一个字只存一次）。
+
+        all_chars=True：除标点和已删的框，其余全存（手动「整页入库」用）。
+        """
         if not self.cur_page:
             return
         img = str(pipeline.page_image_path(self.cur_page["id"]))
@@ -1481,7 +1516,9 @@ class MainWindow(QMainWindow):
         n = 0
         for i, c in enumerate(self.chars):
             ch = (c.get("t") or "").strip()
-            if not ch or c.get("st", "ok") != "ok":
+            if not ch or c.get("punct") or c.get("st") in ("deleted", "nobox"):
+                continue
+            if not all_chars and c.get("st", "ok") != "ok":
                 continue
             if ch in seen:
                 continue

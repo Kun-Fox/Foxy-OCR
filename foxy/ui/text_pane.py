@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QTextCursor, QColor, QTextCharFormat, QFont
+from PySide6.QtGui import QTextCursor, QColor, QTextCharFormat, QFont, QPalette
 from PySide6.QtWidgets import QTextEdit, QMenu
 
 
@@ -18,6 +18,11 @@ class TextPane(QTextEdit):
         self.setLineWrapMode(QTextEdit.WidgetWidth)
         self.setTabChangesFocus(True)
         self.setPlaceholderText("识别结果会出现在这里…")
+        # 选中字用黄色（默认的蓝底在暗色主题里太不显眼）
+        pal = self.palette()
+        pal.setColor(QPalette.Highlight, QColor(255, 214, 102))
+        pal.setColor(QPalette.HighlightedText, QColor(20, 20, 20))
+        self.setPalette(pal)
         self._suppress = False
         self.cursorPositionChanged.connect(self._on_cursor)
         self.textChanged.connect(self._on_text)
@@ -51,14 +56,14 @@ class TextPane(QTextEdit):
         self._suppress = False
 
     def set_hover(self, start: int, length: int = 1) -> None:
-        """图上悬停时，用浅黄底标出对应文字，不动光标。"""
+        """图上悬停时，用白底标出对应文字，不动光标（黄色留给"选中"）。"""
         sel = QTextEdit.ExtraSelection()
         cur = QTextCursor(self.document())
         cur.setPosition(max(0, start))
         cur.setPosition(max(0, start) + max(0, length), QTextCursor.KeepAnchor)
         sel.cursor = cur
         fmt = QTextCharFormat()
-        fmt.setBackground(QColor(255, 232, 140))
+        fmt.setBackground(QColor(255, 255, 255))
         sel.format = fmt
         self.setExtraSelections([sel] if length > 0 else [])
 
