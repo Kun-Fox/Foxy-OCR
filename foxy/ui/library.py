@@ -39,7 +39,10 @@ class LibraryDialog(QDialog):
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("输入一个字或几个字，回车检索")
         self.order = QComboBox()
-        self.order.addItems(["按字", "按拼音", "按时间"])
+        self.order.addItems(["按字", "按拼音(A-Z)", "按时间"])
+        # 默认按拼音 a-z：中文按 Unicode 排看着是乱序
+        saved = db.get_setting("lib_order", "1")
+        self.order.setCurrentIndex(int(saved) if saved.isdigit() else 1)
         btn_find = QPushButton("检索")
         top.addWidget(self.edit, 1)
         top.addWidget(self.order)
@@ -84,8 +87,23 @@ class LibraryDialog(QDialog):
 
     def reload(self) -> None:
         self.list.clear()
+        db.set_setting("lib_order", str(self.order.currentIndex()))
         rows = self._rows()
+        mode = self._mode()
+        last_initial = None
         for r in rows:
+            if mode == "pinyin" and not self.edit.text().strip():
+                py = _key(r["ch"], "pinyin")
+                ini = py[:1].upper() if py else "#"
+                if not ini.isalpha():
+                    ini = "#"
+                if ini != last_initial:
+                    last_initial = ini
+                    head = QListWidgetItem(ini)
+                    head.setFlags(Qt.NoItemFlags)
+                    head.setForeground(Qt.gray)
+                    head.setSizeHint(QSize(40, 24))
+                    self.list.addItem(head)
             path = Path(r["crop_path"] or "")
             item = QListWidgetItem(QIcon(QPixmap(str(path))) if path.exists() else QIcon(), r["ch"])
             item.setToolTip(f"{r['ch']}  ·  {r["page_date"] or "无日期"}")
