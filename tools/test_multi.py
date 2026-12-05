@@ -1,5 +1,6 @@
 """编辑截取：多选删框不删字、按数字切分。"""
 import os
+from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,7 +27,7 @@ def check(name, cond):
 
 app = QApplication([])
 b = db.add_book("t")
-pid = pipeline.import_one(b, r"D:\小说\日记\18\18001n.png", 1)
+pid = pipeline.import_one(b, str(Path(__file__).resolve().parent / "fixtures" / "page1.png"), 1)
 w = MainWindow()
 w.load_page(pid)
 page = db.load_page(pid)

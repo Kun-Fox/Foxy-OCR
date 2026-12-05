@@ -1,6 +1,7 @@
 """右键菜单结构：改字 / 改框 / 标注 / 字库 四个子菜单都在，且改字不会被误当成改框。"""
 import os
 import shutil
+from pathlib import Path
 import sys
 import tempfile
 
@@ -15,7 +16,7 @@ from foxy import db, pipeline  # noqa: E402
 
 app = QApplication([])
 bid = db.add_book("测试本", 0, 2023, "测试")
-pid = pipeline.import_one(bid, r"D:\小说\日记\18\18001n.png", 1)
+pid = pipeline.import_one(bid, str(Path(__file__).resolve().parent / "fixtures" / "page1.png"), 1)
 
 from foxy.ui.main_window import MainWindow  # noqa: E402
 

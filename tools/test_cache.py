@@ -1,6 +1,7 @@
 """渲染图缺失检测与修复。"""
 import os
 import shutil
+from pathlib import Path
 import sys
 import tempfile
 
@@ -10,7 +11,7 @@ sys.path.insert(0, ".")
 
 from foxy import db, pipeline  # noqa: E402
 
-SRC = r"D:\小说\日记\18\18001n.png"
+SRC = str(Path(__file__).resolve().parent / "fixtures" / "page1.png")
 
 bid = db.add_book("测试本", 0, 2023, "测试")
 pid = db.add_page(bid, 1, SRC, src=SRC)

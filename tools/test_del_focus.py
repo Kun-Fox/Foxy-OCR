@@ -1,6 +1,7 @@
 """Del 的两种焦点：文本框里删字、图上删字+框。"""
 import os
 import shutil
+from pathlib import Path
 import sys
 import tempfile
 
@@ -23,7 +24,7 @@ def boxes(chars):
 
 app = QApplication([])
 b = db.add_book("测试")
-pid = pipeline.import_one(b, r"D:\小说\日记\18\18001n.png", 1)
+pid = pipeline.import_one(b, str(Path(__file__).resolve().parent / "fixtures" / "page1.png"), 1)
 w = MainWindow()
 w.show()
 w.load_page(pid)

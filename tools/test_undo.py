@@ -3,6 +3,7 @@ import json
 import os
 import random
 import shutil
+from pathlib import Path
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +33,7 @@ def sig(chars):
 def main():
     app = QApplication([])
     book = db.add_book("撤销测试")
-    pid = pipeline.import_one(book, r"D:\小说\日记\18\18001n.png", 1)
+    pid = pipeline.import_one(book, str(Path(__file__).resolve().parent / "fixtures" / "page1.png"), 1)
     w = MainWindow()
     w.load_page(pid)
     start = sig(w.chars)

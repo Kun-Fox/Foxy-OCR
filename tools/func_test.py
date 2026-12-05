@@ -14,8 +14,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from foxy import db, pipeline  # noqa: E402
 from foxy.ui.main_window import MainWindow  # noqa: E402
 
-SRC = r"D:\小说\日记\18\18001n.png"
-SRC2 = r"D:\小说\日记\18\18002n.png"
+SRC = str(Path(__file__).resolve().parent / "fixtures" / "page1.png")
+SRC2 = str(Path(__file__).resolve().parent / "fixtures" / "page2.png")
 
 app = QApplication(sys.argv)
 bid = db.add_book("测试本", seq=1)

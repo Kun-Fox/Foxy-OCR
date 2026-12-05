@@ -2,6 +2,7 @@
 import os
 import random
 import shutil
+from pathlib import Path
 import sys
 import time
 
@@ -27,7 +28,7 @@ def check(name, cond):
 def main():
     app = QApplication([])
     book = db.add_book("同步测试")
-    pid = pipeline.import_one(book, r"D:\小说\日记\18\18001n.png", 1)
+    pid = pipeline.import_one(book, str(Path(__file__).resolve().parent / "fixtures" / "page1.png"), 1)
     w = MainWindow()
     w.load_page(pid)
     random.seed(7)
