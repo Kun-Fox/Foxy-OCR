@@ -30,7 +30,7 @@ TESTS = [
     "test_undo.py",
     "test_backup.py",
     "test_del_header.py",
-    "test_bind.py", "test_azchunk.py", "test_layout_engine.py", "test_confirm_toggle.py", "test_lib_order.py", "test_lib_tree.py", "test_lib_repeat.py", "test_import_dates.py", "test_char_jpeg.py",
+    "test_bind.py", "test_azchunk.py", "test_layout_engine.py", "test_confirm_toggle.py", "test_lib_order.py", "test_lib_tree.py", "test_lib_repeat.py", "test_import_dates.py", "test_char_jpeg.py", "test_lib_cap.py",
     "stress_edit.py",
     "func_test.py",
 ]

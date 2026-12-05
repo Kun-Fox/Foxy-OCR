@@ -611,6 +611,16 @@ class MainWindow(QMainWindow):
         self.act_store_clear.setToolTip("只删字库里属于这一页的截图，正文和页面不受影响")
         self.act_store_clear.triggered.connect(self.clear_page_library)
         m_lib.addAction(self.act_store_clear)
+        self.act_cap_stroke = QAction("入库上限：按笔画递增", self, checkable=True)
+        self.act_cap_stroke.setToolTip("5 画以内留 3 张，之后每多 2 画多留 1 张，不设硬顶")
+        self.act_cap_stroke.setChecked(db.get_setting("lib_cap_mode", "stroke") == "stroke")
+        self.act_cap_stroke.triggered.connect(lambda _=False: self.set_cap_mode("stroke"))
+        m_lib.addAction(self.act_cap_stroke)
+        self.act_cap_flat = QAction("入库上限：固定 3 张", self, checkable=True)
+        self.act_cap_flat.setToolTip("不管笔画多少，同页同一个字最多留 3 种写法")
+        self.act_cap_flat.setChecked(db.get_setting("lib_cap_mode", "stroke") != "stroke")
+        self.act_cap_flat.triggered.connect(lambda _=False: self.set_cap_mode("flat"))
+        m_lib.addAction(self.act_cap_flat)
         m_lib.addSeparator()
         m_lib.addAction(act_lib_confirm_action)
         m_lib.addAction(self.act_autolib)
@@ -1542,7 +1552,7 @@ class MainWindow(QMainWindow):
                     seen.setdefault(r["ch"], []).append(r["phash"])
         except Exception:  # noqa: BLE001
             seen = {}
-        keep_per_char = int(db.get_setting("lib_keep_per_char", "3") or 3)
+        keep_flat = int(db.get_setting("lib_keep_per_char", "3") or 3)
         n = 0
         for i, c in enumerate(self.chars):
             ch = (c.get("t") or "").strip()
@@ -1552,23 +1562,45 @@ class MainWindow(QMainWindow):
                 continue
             out = CROP_DIR / f"{self.cur_page['id']}_{i}_{ord(ch[0]):x}.png"
             try:
-                if not pipeline.crop_char(img, c, str(out)):
+                made = pipeline.crop_char(img, c, str(out))
+                if not made:
                     continue
-                ph = pipeline.dhash(str(out))
+                ph = pipeline.dhash(made)
                 if not ph:
                     continue
                 if db.get_setting("store_all_chars", "0") != "1":
                     olds = seen.setdefault(ch, [])
                     near = any(MainWindow._hamming(a, ph) < 8 for a in olds)
-                    if near or len(olds) >= keep_per_char:
+                    if near or len(olds) >= self._lib_cap(ch, keep_flat):
                         continue
                     olds.append(ph)
-                db.add_char_image(ch, str(out), self.cur_page["id"], i, source="confirm", phash=ph)
+                db.add_char_image(ch, made, self.cur_page["id"], i, source="confirm", phash=ph)
                 n += 1
             except Exception:  # noqa: BLE001
                 continue
         if n:
             self.status.setText(f"已把本页 {n} 个字入库")
+
+    @staticmethod
+    def _lib_cap(ch: str, flat: int = 3) -> int:
+        """同页同一个字最多留几种写法。
+
+        默认按笔画递增：5 画及以内留 flat 张；超过 5 画，每多 2 画多留 1 张，
+        没有硬顶（笔画越多、写法差异越大，样本越值钱）。可在设置里切回固定值。
+        """
+        if db.get_setting("lib_cap_mode", "stroke") != "stroke":
+            return flat
+        from ..strokes import strokes_of
+        s = strokes_of(ch)
+        if s <= 0 or s <= 5:
+            return flat
+        return flat + (s - 5) // 2
+
+    def set_cap_mode(self, mode: str) -> None:
+        db.set_setting("lib_cap_mode", mode)
+        self.act_cap_stroke.setChecked(mode == "stroke")
+        self.act_cap_flat.setChecked(mode != "stroke")
+        self.status.setText("入库上限：" + ("按笔画递增" if mode == "stroke" else "固定 3 张"))
 
     def clear_page_library(self) -> None:
         """把本页入过库的截图全删掉（重入之前先清干净）。"""
@@ -1863,10 +1895,10 @@ class MainWindow(QMainWindow):
             ch = self.chars[i]
             if not ch.get("x1", 0) > ch.get("x0", 0):
                 continue
-            pipeline.crop_char(img, ch, str(tmp))
-            if not tmp.exists():
+            made = pipeline.crop_char(img, ch, str(tmp))
+            if not made:
                 continue
-            h = pipeline.dhash(str(tmp))
+            h = pipeline.dhash(made)
             best = None
             for r in lib:
                 d = bin(int(h, 16) ^ int(r["phash"], 16)).count("1")
@@ -1914,10 +1946,10 @@ class MainWindow(QMainWindow):
                 break
             prog.setValue(k)
             QApplication.processEvents()
-            pipeline.crop_char(t["image"], t["ch"], str(tmp))
-            if not tmp.exists():
+            made = pipeline.crop_char(t["image"], t["ch"], str(tmp))
+            if not made:
                 continue
-            h = pipeline.dhash(str(tmp))
+            h = pipeline.dhash(made)
             if not h:
                 continue
             best = None
@@ -2000,8 +2032,8 @@ class MainWindow(QMainWindow):
         from ..config import CACHE_DIR
         tmp = CACHE_DIR / "_sim.png"
         tmp.parent.mkdir(parents=True, exist_ok=True)
-        pipeline.crop_char(str(pipeline.page_image_path(self.cur_page["id"])), c, str(tmp))
-        ph = pipeline.dhash(str(tmp))
+        made = pipeline.crop_char(str(pipeline.page_image_path(self.cur_page["id"])), c, str(tmp))
+        ph = pipeline.dhash(made) if made else ""
         if not ph:
             return
         rows = db.chars_with_phash(20000)
