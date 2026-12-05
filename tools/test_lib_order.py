@@ -31,7 +31,7 @@ def check(name, cond):
 
 lv = LibraryDialog()
 check("字库默认按拼音 A-Z", "拼音" in lv.order.currentText())
-check("_mode() 是 pinyin", lv._mode() == "pinyin")
+check("默认排序已持久化", db.get_setting("lib_order", "1") == str(lv.order.currentIndex()))
 
 pipeline.crop_char = lambda *a, **k: True
 _counter = {"n": 0}

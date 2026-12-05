@@ -1,7 +1,7 @@
-"""字库窗口：左边按字母/单字建索引，右边看图。
+"""字库窗口：左边按字母/单字建索引，右边按需加载（不预加载全部图片）。
 
 为什么不是一坨网格：字库要攒到几十万张，一屏铺满只会让人找不到东西。
-左边像资源管理器的索引树，点字母看该字母下的字，点字看这个字的所有写法。
+左边的字数是 SQL 数出来的，不碰图片；右边只在选中某个字/字母时才取那一页的图。
 """
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ try:
     from pypinyin import lazy_pinyin
 except Exception:  # noqa: BLE001
     lazy_pinyin = None
+
+PAGE = 120          # 一次往网格里塞多少张
+LOAD_MORE = "更多"
 
 
 def _pinyin(ch: str) -> str:
@@ -48,9 +51,11 @@ class LibraryDialog(QDialog):
         self.setWindowTitle("字库")
         self.resize(980, 660)
         self.on_jump = None
-        self._rows: list = []
+        self._counts: dict[str, int] = {}
+        self._offset = 0
+        self._sel: tuple[str, str] = ("all", "")
+        self._more = False
 
-        # ---- 顶部：检索 + 排序 ----
         top = QHBoxLayout()
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("输入一个字或几个字，回车检索")
@@ -63,14 +68,12 @@ class LibraryDialog(QDialog):
         top.addWidget(self.order)
         top.addWidget(btn_find)
 
-        # ---- 左侧索引树 ----
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["索引"])
         self.tree.setColumnWidth(0, 200)
         self.tree.setMinimumWidth(200)
         self.tree.setMaximumWidth(320)
 
-        # ---- 右侧缩略图 ----
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.IconMode)
         self.list.setIconSize(QSize(96, 96))
@@ -101,115 +104,109 @@ class LibraryDialog(QDialog):
         btn_find.clicked.connect(self.reload)
         self.edit.returnPressed.connect(self.reload)
         self.order.currentIndexChanged.connect(self.reload)
-        self.tree.currentItemChanged.connect(lambda *_: self._render_list())
+        self.tree.currentItemChanged.connect(lambda *_: self._select_changed())
         self.list.itemDoubleClicked.connect(self._jump)
+        self.list.itemClicked.connect(lambda it: self._load_more() if it.text() == LOAD_MORE else None)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         self.reload()
 
-    # ---- 数据 ----
-    def _mode(self) -> str:
-        return {0: "char", 1: "pinyin", 2: "time"}[self.order.currentIndex()]
-
-    def _sort(self, rows):
-        mode = self._mode()
-        if mode == "time":
-            return sorted(rows, key=lambda r: r["created_at"] or "", reverse=True)
-        if mode == "pinyin":
-            return sorted(rows, key=lambda r: (_pinyin(r["ch"]), r["ch"]))
-        return sorted(rows, key=lambda r: r["ch"])
-
-    def _selection(self) -> tuple[str, str]:
-        it = self.tree.currentItem()
-        if it is None:
-            return ("all", "")
-        kind, val = it.data(0, Qt.UserRole) or ("all", "")
-        return (kind, val or "")
-
+    # ---- 索引 ----
     def reload(self) -> None:
         db.set_setting("lib_order", str(self.order.currentIndex()))
         kw = self.edit.text().strip()
-        self._rows = self._sort(db.search_chars(kw) if kw else db.chars_with_phash())
+        self._counts = {r["ch"]: r["n"] for r in db.char_counts()}
+        if kw:
+            self._counts = {k: v for k, v in self._counts.items() if k in kw}
         self._build_tree(kw)
-        self._render_list()
+        self._select_changed()
 
     def _build_tree(self, kw: str) -> None:
         self.tree.blockSignals(True)
-        keep = self._selection()
         self.tree.clear()
-        if kw:
-            # 搜索时不建索引，直接把命中的字列出来
-            root = QTreeWidgetItem([f"检索「{kw}」：{len(self._rows)} 张"])
-            root.setData(0, Qt.UserRole, ("all", ""))
-            self.tree.addTopLevelItem(root)
-            self.tree.setCurrentItem(root)
-            self.tree.blockSignals(False)
-            return
+        total = sum(self._counts.values())
+        root = QTreeWidgetItem([f"全部（{total} 张 / {len(self._counts)} 字）"])
+        root.setData(0, Qt.UserRole, ("all", ""))
+        self.tree.addTopLevelItem(root)
 
-        cnt: dict[str, int] = {}
-        for r in self._rows:
-            cnt[r["ch"]] = cnt.get(r["ch"], 0) + 1
-        total = QTreeWidgetItem([f"全部（{len(self._rows)} 张 / {len(cnt)} 字）"])
-        total.setData(0, Qt.UserRole, ("all", ""))
-        self.tree.addTopLevelItem(total)
-
-        by_letter: dict[str, list[tuple[str, int]]] = {}
-        for ch, n in cnt.items():
-            by_letter.setdefault(_initial(ch), []).append((ch, n))
+        by_letter: dict[str, list[str]] = {}
+        for ch in self._counts:
+            by_letter.setdefault(_initial(ch), []).append(ch)
         for letter in sorted(by_letter):
-            items = sorted(by_letter[letter], key=lambda x: (_pinyin(x[0]), x[0]))
-            ln = QTreeWidgetItem([f"{letter}　{len(items)} 字 · {sum(n for _, n in items)} 张"])
+            chars = sorted(by_letter[letter], key=lambda c: (_pinyin(c), c))
+            n = sum(self._counts[c] for c in chars)
+            ln = QTreeWidgetItem([f"{letter}　{len(chars)} 字 · {n} 张"])
             ln.setData(0, Qt.UserRole, ("letter", letter))
             self.tree.addTopLevelItem(ln)
-            for ch, n in items:
-                cnode = QTreeWidgetItem([f"{ch}　{n} 张"])
+            for ch in chars:
+                cnode = QTreeWidgetItem([f"{ch}　{self._counts[ch]} 张"])
                 cnode.setData(0, Qt.UserRole, ("char", ch))
                 ln.addChild(cnode)
 
         self.tree.blockSignals(False)
-        # 尽量保住原来的选择
-        target = None
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            if (it.data(0, Qt.UserRole) or ("",)) == keep:
-                target = it
-                break
-            for j in range(it.childCount()):
-                c = it.child(j)
-                if (c.data(0, Qt.UserRole) or ("",)) == keep:
-                    target = c
-        self.tree.setCurrentItem(target or total)
-        if target:
-            target.setExpanded(True)
+        self.tree.setCurrentItem(root)
 
-    def _render_list(self) -> None:
-        self.list.clear()
-        kind, val = self._selection()
+    def _select_changed(self) -> None:
+        it = self.tree.currentItem()
+        self._sel = tuple(it.data(0, Qt.UserRole)) if it else ("all", "")
+        self._offset = 0
+        self._render_list(reset=True)
+
+    # ---- 列表（按页取图）----
+    def _fetch(self, limit: int, offset: int):
+        kind, val = self._sel
         if kind == "char":
-            rows = [r for r in self._rows if r["ch"] == val]
-        elif kind == "letter":
-            rows = [r for r in self._rows if _initial(r["ch"]) == val]
-        else:
-            rows = self._rows
+            return db.chars_of(val, limit, offset)
+        if kind == "letter":
+            chars = [c for c in self._counts if _initial(c) == val]
+            return db.chars_in(chars, limit, offset)
+        return db.chars_page(limit, offset)
+
+    def _render_list(self, reset: bool = False) -> None:
+        if reset:
+            self.list.clear()
+            self._offset = 0
+            self._more = False
+        rows = self._fetch(PAGE, self._offset)
+        if self._more and self.list.count():
+            self.list.takeItem(self.list.count() - 1)   # 去掉旧的「更多」
+            self._more = False
         for r in rows:
             path = Path(r["crop_path"] or "")
             item = QListWidgetItem(QIcon(QPixmap(str(path))) if path.exists() else QIcon(), r["ch"])
             item.setToolTip(f"{r['ch']}  ·  {r['page_date'] or '无日期'}")
             item.setData(Qt.UserRole, (r["page_id"], r["char_idx"], r["id"]))
             self.list.addItem(item)
+        self._offset += len(rows)
+        if len(rows) == PAGE:
+            more = QListWidgetItem("＋ 更多（点一下再加载 %d 张）" % PAGE)
+            more.setToolTip("按页取图：只加载点到的部分，几十万张也不会卡")
+            self.list.addItem(more)
+            self._more = True
+        self._update_tip()
+
+    def _load_more(self) -> None:
+        if self._more:
+            self._render_list(reset=False)
+
+    def _update_tip(self) -> None:
+        kind, val = self._sel
         where = {"char": f"「{val}」", "letter": f"{val} 开头"}.get(kind, "全部")
-        self.tip.setText(f"{where}：{len(rows)} 张  ·  双击跳回原页；Delete 删除这张字图（不动正文）")
+        self.tip.setText(f"{where}：已显示 {self._offset} 张  ·  双击跳回原页；Delete 删除这张字图（不动正文）")
 
     # ---- 操作 ----
     def _jump(self, item: QListWidgetItem) -> None:
-        pid, idx, _ = item.data(Qt.UserRole)
+        data = item.data(Qt.UserRole)
+        if not data:
+            return
+        pid, idx, _ = data
         if pid and self.on_jump:
             self.accept()
             self.on_jump(pid, idx)
 
     def _menu(self, pos) -> None:
         item = self.list.itemAt(pos)
-        if not item:
+        if not item or item.text() == LOAD_MORE:
             return
         from PySide6.QtWidgets import QMenu
 
@@ -225,12 +222,14 @@ class LibraryDialog(QDialog):
     def _delete(self, item: QListWidgetItem) -> None:
         if QMessageBox.question(self, "删除字图", f"从字库里删掉「{item.text()}」的这张图？\n正文不会变。") != QMessageBox.Yes:
             return
-        _, _, cid = item.data(Qt.UserRole)
-        db.delete_char_image(cid)
+        data = item.data(Qt.UserRole) or (None, None, None)
+        db.delete_char_image(data[2])
         self.reload()
 
     def keyPressEvent(self, ev) -> None:
         if ev.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.list.selectedItems():
-            self._delete(self.list.selectedItems()[0])
+            it = self.list.selectedItems()[0]
+            if it.text() != LOAD_MORE:
+                self._delete(it)
             return
         super().keyPressEvent(ev)

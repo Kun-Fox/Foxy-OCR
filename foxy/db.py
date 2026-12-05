@@ -329,6 +329,43 @@ def chars_with_phash(limit: int = 5000) -> list[sqlite3.Row]:
     )
 
 
+def char_counts() -> list[sqlite3.Row]:
+    """每个字有多少张样本（只查计数，不碰图片）。"""
+    return q("SELECT ch, COUNT(*) AS n FROM char_lib GROUP BY ch ORDER BY ch")
+
+
+def chars_of(ch: str, limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
+    """某个字的样本，分页取。"""
+    return q(
+        "SELECT c.*, p.date AS page_date FROM char_lib c "
+        "LEFT JOIN pages p ON p.id = c.page_id WHERE c.ch=? "
+        "ORDER BY c.created_at DESC LIMIT ? OFFSET ?",
+        (ch, limit, offset),
+    )
+
+
+def chars_in(chlist: list[str], limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
+    """一组字（比如同一拼音首字母）的样本，分页取。"""
+    if not chlist:
+        return []
+    marks = ",".join("?" * len(chlist))
+    return q(
+        "SELECT c.*, p.date AS page_date FROM char_lib c "
+        "LEFT JOIN pages p ON p.id = c.page_id WHERE c.ch IN (" + marks + ") "
+        "ORDER BY c.ch, c.created_at DESC LIMIT ? OFFSET ?",
+        tuple(chlist) + (limit, offset),
+    )
+
+
+def chars_page(limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
+    return q(
+        "SELECT c.*, p.date AS page_date FROM char_lib c "
+        "LEFT JOIN pages p ON p.id = c.page_id "
+        "ORDER BY c.ch, c.created_at DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    )
+
+
 def char_rows_of_page(page_id: str) -> list[sqlite3.Row]:
     """这一页已经入过库的字（用于重复入库时跳过同一写法）。"""
     return q("SELECT ch, phash, crop_path FROM char_lib WHERE page_id=?", (page_id,))
