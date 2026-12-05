@@ -150,6 +150,12 @@ class LibraryDialog(QDialog):
         it = self.tree.currentItem()
         self._sel = tuple(it.data(0, Qt.UserRole)) if it else ("all", "")
         self._offset = 0
+        # 「全部」「字母」只是索引，不进网格：没点具体某个字之前一张图都不解码。
+        if self._sel[0] != "char":
+            self.list.clear()
+            self._more = False
+            self.tip.setText("左边选一个具体的字，这里显示它所有的写法")
+            return
         self._render_list(reset=True)
 
     # ---- 列表（按页取图）----

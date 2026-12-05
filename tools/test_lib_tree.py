@@ -49,9 +49,14 @@ check("「一」显示 2 张", "2 张" in y.child(0).text(0))
 d.tree.setCurrentItem(y.child(0))
 check("点字后只显示该字样本", d.list.count() == 2)
 
-# 点字母 A → 只剩 1 张
+# 点字母 A → 不加载任何图片（只当索引）
 d.tree.setCurrentItem(letters["A"])
-check("点字母后只显示该字母样本", d.list.count() == 1)
+check("点字母不加载图片", d.list.count() == 0)
+check("点字母给出提示", "具体的字" in d.tip.text())
+
+# 回到「全部」→ 也不加载
+d.tree.setCurrentItem(d.tree.topLevelItem(0))
+check("全部不加载图片", d.list.count() == 0)
 
 print("\nALL PASS" if not failed else f"\nFAILED: {failed}")
 sys.exit(1 if failed else 0)
