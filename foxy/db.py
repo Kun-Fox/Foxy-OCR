@@ -329,6 +329,23 @@ def chars_with_phash(limit: int = 5000) -> list[sqlite3.Row]:
     )
 
 
+def char_rows_of_page(page_id: str) -> list[sqlite3.Row]:
+    """这一页已经入过库的字（用于重复入库时跳过同一写法）。"""
+    return q("SELECT ch, phash, crop_path FROM char_lib WHERE page_id=?", (page_id,))
+
+
+def clear_page_chars(page_id: str) -> int:
+    """清掉某一页的全部字库样本（图片文件一起删），返回条数。"""
+    rows = char_rows_of_page(page_id)
+    for r in rows:
+        try:
+            Path(r["crop_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+    x("DELETE FROM char_lib WHERE page_id=?", (page_id,))
+    return len(rows)
+
+
 def delete_char_image(cid: str) -> None:
     r = one("SELECT * FROM char_lib WHERE id=?", (cid,))
     if r:
