@@ -201,6 +201,16 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False,
     page = db.load_page(pid)
     if not page:
         return
+    # 页面缓存必须跟原始照片一致：换过图的页面如果沿用旧缓存，框会按旧图的位置画
+    cache = page_image_path(pid)
+    src = Path(page["image_path"] or "")
+    if src.exists():
+        try:
+            layout.render_page(str(src), str(cache))
+        except Exception:  # noqa: BLE001
+            pass
+    elif not Path(cache).exists():
+        raise RuntimeError(f"找不到原始照片，也没有页面缓存：{src}")
     if progress:
         progress("重新识别中…")
     lines = ocr.transcribe(page["image_path"])
