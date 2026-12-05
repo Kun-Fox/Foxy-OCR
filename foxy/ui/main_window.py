@@ -607,6 +607,10 @@ class MainWindow(QMainWindow):
         m_lib.addAction(act_libwin)
         m_lib.addAction(self.act_store_page)
         m_lib.addAction(self.act_store_all)
+        self.act_store_clear = QAction("清掉本页字库样本…", self)
+        self.act_store_clear.setToolTip("只删字库里属于这一页的截图，正文和页面不受影响")
+        self.act_store_clear.triggered.connect(self.clear_page_library)
+        m_lib.addAction(self.act_store_clear)
         m_lib.addSeparator()
         m_lib.addAction(act_lib_confirm_action)
         m_lib.addAction(self.act_autolib)
@@ -1530,7 +1534,14 @@ class MainWindow(QMainWindow):
             return
         img = str(pipeline.page_image_path(self.cur_page["id"]))
         CROP_DIR.mkdir(parents=True, exist_ok=True)
+        # 已经入过库的同一页样本要先算进「已见过」，否则重复点一次入库就翻一倍
         seen: dict[str, list[str]] = {}
+        try:
+            for r in db.char_rows_of_page(self.cur_page["id"]):
+                if r["phash"]:
+                    seen.setdefault(r["ch"], []).append(r["phash"])
+        except Exception:  # noqa: BLE001
+            seen = {}
         keep_per_char = int(db.get_setting("lib_keep_per_char", "3") or 3)
         n = 0
         for i, c in enumerate(self.chars):
@@ -1558,6 +1569,21 @@ class MainWindow(QMainWindow):
                 continue
         if n:
             self.status.setText(f"已把本页 {n} 个字入库")
+
+    def clear_page_library(self) -> None:
+        """把本页入过库的截图全删掉（重入之前先清干净）。"""
+        if not self.cur_page:
+            return
+        rows = db.char_rows_of_page(self.cur_page["id"])
+        if not rows:
+            self.status.setText("本页没有入库样本")
+            return
+        if QMessageBox.question(
+                self, "清掉本页样本",
+                f"本页有 {len(rows)} 张字图入库。删掉它们重入？\n（只删字库截图，正文和页面不动）") != QMessageBox.Yes:
+            return
+        n = db.clear_page_chars(self.cur_page["id"])
+        self.status.setText(f"清掉本页 {n} 张字图")
 
     def _maybe_welcome(self) -> None:
         # 自动化/离屏跑测试时别弹模态框，否则会卡住整个测试套件
