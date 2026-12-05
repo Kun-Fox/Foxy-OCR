@@ -613,12 +613,17 @@ class MainWindow(QMainWindow):
         m_lib.addAction(self.act_store_clear)
         self.act_cap_stroke = QAction("入库上限：按笔画递增", self, checkable=True)
         self.act_cap_stroke.setToolTip("5 画以内留 3 张，之后每多 2 画多留 1 张，不设硬顶")
-        self.act_cap_stroke.setChecked(db.get_setting("lib_cap_mode", "stroke") == "stroke")
+        self.act_cap_open = QAction("入库上限：不设上限", self, checkable=True)
+        self.act_cap_open.setToolTip("同页同一个字，所有不同写法都存；只按字形去重")
+        self.act_cap_open.setChecked(db.get_setting("lib_cap_mode", "open") == "open")
+        self.act_cap_open.triggered.connect(lambda _=False: self.set_cap_mode("open"))
+        m_lib.addAction(self.act_cap_open)
+        self.act_cap_stroke.setChecked(db.get_setting("lib_cap_mode", "open") == "stroke")
         self.act_cap_stroke.triggered.connect(lambda _=False: self.set_cap_mode("stroke"))
         m_lib.addAction(self.act_cap_stroke)
         self.act_cap_flat = QAction("入库上限：固定 3 张", self, checkable=True)
         self.act_cap_flat.setToolTip("不管笔画多少，同页同一个字最多留 3 种写法")
-        self.act_cap_flat.setChecked(db.get_setting("lib_cap_mode", "stroke") != "stroke")
+        self.act_cap_flat.setChecked(db.get_setting("lib_cap_mode", "open") == "flat")
         self.act_cap_flat.triggered.connect(lambda _=False: self.set_cap_mode("flat"))
         m_lib.addAction(self.act_cap_flat)
         m_lib.addSeparator()
@@ -1588,7 +1593,10 @@ class MainWindow(QMainWindow):
         默认按笔画递增：5 画及以内留 flat 张；超过 5 画，每多 2 画多留 1 张，
         没有硬顶（笔画越多、写法差异越大，样本越值钱）。可在设置里切回固定值。
         """
-        if db.get_setting("lib_cap_mode", "stroke") != "stroke":
+        mode = db.get_setting("lib_cap_mode", "open")
+        if mode == "open":
+            return 10 ** 9
+        if mode != "stroke":
             return flat
         from ..strokes import strokes_of
         s = strokes_of(ch)
@@ -1598,9 +1606,11 @@ class MainWindow(QMainWindow):
 
     def set_cap_mode(self, mode: str) -> None:
         db.set_setting("lib_cap_mode", mode)
+        self.act_cap_open.setChecked(mode == "open")
         self.act_cap_stroke.setChecked(mode == "stroke")
-        self.act_cap_flat.setChecked(mode != "stroke")
-        self.status.setText("入库上限：" + ("按笔画递增" if mode == "stroke" else "固定 3 张"))
+        self.act_cap_flat.setChecked(mode == "flat")
+        label = {"open": "不设上限", "stroke": "按笔画递增"}.get(mode, "固定 3 张")
+        self.status.setText("入库上限：" + label)
 
     def clear_page_library(self) -> None:
         """把本页入过库的截图全删掉（重入之前先清干净）。"""
