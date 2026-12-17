@@ -24,6 +24,7 @@ class BoxReview(QDialog):
         self.index = -1
         self.history = []
         self.future = []
+        self.changed = set()
         layout = QVBoxLayout(self)
         toolbar = QHBoxLayout()
         layout.addLayout(toolbar)
@@ -67,9 +68,14 @@ class BoxReview(QDialog):
         self.status = QLabel()
         layout.addWidget(self.status)
         self.apply_btn = None
+        self.train_btn = None
         if parent is not None:
             actions = QHBoxLayout()
             actions.addStretch()
+            self.train_btn = QPushButton("训练 YOLO…")
+            self.train_btn.setAutoDefault(False)
+            self.train_btn.clicked.connect(parent.train_boxes)
+            actions.addWidget(self.train_btn)
             self.apply_btn = QPushButton("应用本页坐标到正文…")
             self.apply_btn.setAutoDefault(False)
             self.apply_btn.clicked.connect(self.accept)
@@ -112,6 +118,7 @@ class BoxReview(QDialog):
         self.view.boxes_locked = locked
         if self.apply_btn is not None:
             self.apply_btn.setEnabled(locked)
+            self.train_btn.setEnabled(locked or getattr(self.parent(), "_training", None) is not None)
         self.draw.setEnabled(not locked)
         self.confirm.setText("解锁本页" if locked else "确认本页用于训练")
         chars = [dict(x0=x, y0=y, x1=r, y1=b, t="",
@@ -124,7 +131,7 @@ class BoxReview(QDialog):
         n = self.pages[self.index][0]
         self.picker.setItemText(self.index, f"第 {n} 页" + ("  ✓" if locked else ""))
         low = sum(0 <= b[4] < .55 for b in self.boxes)
-        self.status.setText(f"第 {n} 页    |    {len(chars)} 框    ·    {low} 个低分框    |    {label}    ·    修改自动保存到独立草稿，正文和原框保持不变")
+        self.status.setText(f"第 {n} 页    |    {len(chars)} 框    ·    {low} 个低分框    |    {label}    ·    自动保存 · 已启用 YOLO 的页面返回时同步字框，不改正文")
 
     def persist(self, **changes):
         updated = {**self.record, **changes}
@@ -134,6 +141,7 @@ class BoxReview(QDialog):
             self.refresh()
             QMessageBox.critical(self, "保存失败，已还原", str(exc))
             return False
+        self.changed.add(self.index)
         self.record = updated
         return True
 

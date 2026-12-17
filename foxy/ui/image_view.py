@@ -22,6 +22,7 @@ class ImageView(QGraphicsView):
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
     boxCreated = Signal(int, int, int, int)   # 手动画的新字框
+    extraClicked = Signal()
     boxesMoved = Signal()                     # 多选整组拖动结束
 
     def __init__(self, parent=None):
@@ -36,6 +37,7 @@ class ImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setBackgroundBrush(QColor(28, 28, 32))
         self.pix_item: QGraphicsPixmapItem | None = None
+        self.extra_items = []
         self.rects: list[QGraphicsRectItem] = []
         self.current = -1
         self.edit_mode = False
@@ -63,6 +65,7 @@ class ImageView(QGraphicsView):
     # ---------------- data ----------------
     def clear(self) -> None:
         """清空画面（删页之后用）。"""
+        self.extra_items.clear()
         self.scene_.clear()
         self.rects = []
         self.current = -1
@@ -76,6 +79,7 @@ class ImageView(QGraphicsView):
         self._band_start = self._band_item = None
         self.multi.clear()
         self.locked = None
+        self.extra_items.clear()
         self.scene_.clear()
         self.rects = []
         self.current = -1
@@ -102,7 +106,14 @@ class ImageView(QGraphicsView):
             r.setPen(pen)
             r.setData(1, "orphan")
             r.setVisible(self.show_boxes)
-            r.setZValue(-1)
+            if o.get("yolo_extra"):
+                r.setPen(self._pen_for("wrong_kept", False))
+                r.setData(1, "unmatched")
+                r.setToolTip("未配字的预测框，点击进入校框")
+                r.setZValue(2)
+                self.extra_items.append(r)
+            else:
+                r.setZValue(-1)
             self.scene_.addItem(r)
 
     def set_chars(self, chars: list[dict]) -> None:
@@ -114,14 +125,19 @@ class ImageView(QGraphicsView):
         for i, c in enumerate(chars):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
-            r.setData(1, c.get("st", "ok"))
+            status = c.get("st", "ok")
+            if c.get("yolo_missing") or (c.get("t") and c["t"].isspace()):
+                status = "nobox"
+            elif status != "nobox" and 0 <= c.get("yolo_score", 1) < .55:
+                status = "unknown"
+            r.setData(1, status)
             r.setData(2, bool(c.get("punct")))
             r.setData(3, bool(c.get("en")))
-            r.setPen(self._pen_for(c.get("st", "ok"), False, i == self.locked,
+            r.setPen(self._pen_for(status, False, i == self.locked,
                                    bool(c.get("en"))))
             r.setBrush(QBrush(Qt.NoBrush))
             # 标点/已删的框不显示，避免整页花花绿绿
-            r.setVisible(self.show_boxes and not c.get("punct") and c.get("st") != "nobox")
+            r.setVisible(self.show_boxes and not c.get("punct") and status != "nobox")
             self.scene_.addItem(r)
             self.rects.append(r)
         self.current = -1
@@ -162,6 +178,9 @@ class ImageView(QGraphicsView):
         if 0 <= idx < len(self.rects):
             r = self.rects[idx]
             r.setPen(self._pen_for(r.data(1) or "ok", True))
+            if r.data(1) == "nobox" or r.data(2):
+                self.current = -1
+                return
             r.setVisible(True)
             self.ensureVisible(r, 40, 40)
 
@@ -172,6 +191,8 @@ class ImageView(QGraphicsView):
 
     def toggle_boxes(self, on: bool | None = None) -> bool:
         self.show_boxes = (not self.show_boxes) if on is None else on
+        for extra in self.extra_items:
+            extra.setVisible(self.show_boxes)
         for i, r in enumerate(self.rects):
             st = r.data(1) or "ok"
             r.setVisible(self.show_boxes and not r.data(2) and st != "nobox")
@@ -192,7 +213,7 @@ class ImageView(QGraphicsView):
         if self.pix_item:
             self.pix_item.setTransformOriginPoint(self.pix_item.boundingRect().center())
             self.pix_item.setRotation(self._angle)
-        for r in self.rects:
+        for r in self.rects + self.extra_items:
             r.setVisible(False)
         return self._angle
 
@@ -205,9 +226,7 @@ class ImageView(QGraphicsView):
         self._angle = 0.0
         if self.pix_item:
             self.pix_item.setRotation(0.0)
-        for i, r in enumerate(self.rects):
-            st = r.data(1) or "ok"
-            r.setVisible(self.show_boxes and not r.data(2) and st != "nobox")
+        self.toggle_boxes(self.show_boxes)
 
     def fit_width(self) -> None:
         if self.pix_item:
@@ -224,6 +243,11 @@ class ImageView(QGraphicsView):
             self.viewport().setCursor(Qt.ClosedHandCursor)
             ev.accept()
             return
+        if ev.button() == Qt.LeftButton and self.extra_items and not self.add_mode:
+            item = self.itemAt(ev.position().toPoint())
+            if item is not None and item.data(1) == "unmatched":
+                self.extraClicked.emit()
+                return
         if ev.button() == Qt.LeftButton and self.multi_mode and not self.boxes_locked:
             pos = self.mapToScene(ev.position().toPoint())
             idx = self._hit_char(pos)
@@ -366,8 +390,7 @@ class ImageView(QGraphicsView):
             self.show_boxes = True
         else:
             self.multi.clear()
-        for i, item in enumerate(self.rects):
-            item.setVisible(self.show_boxes and not item.data(2) and item.data(1) != "nobox")
+        self.toggle_boxes(self.show_boxes)
         self.refresh_pens()
 
     def multi_toggle(self, idx: int, remove: bool = False) -> None:
@@ -485,7 +508,7 @@ class ImageView(QGraphicsView):
         out = []
         for c, r in zip(chars, self.rects):
             d = dict(c)
-            if c.get("punct") or c.get("st") == "nobox":
+            if c.get("punct") or c.get("yolo_missing") or c.get("st") == "nobox":
                 out.append(d)
                 continue
             rr = r.rect()
@@ -559,6 +582,9 @@ class ImageView(QGraphicsView):
 
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.pos())
+        if item is not None and item.data(1) == "unmatched":
+            self.extraClicked.emit()
+            return
         idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) and item.data(0) is not None else -1
         if idx < 0:
             # 框隐藏时也能右键：按位置找一个最近的字框

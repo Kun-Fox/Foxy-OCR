@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QDialog, QPlainTextEdit, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QStyle, QSizePolicy,
 )
 
-from .. import db, issues, layout, ocr, pipeline, similar
+from .. import box_layout, db, issues, layout, ocr, pipeline, review, similar
 from ..textbuild import build_text, position_to_char
 from ..config import CROP_DIR, THUMB_DIR
 from .image_view import ImageView
@@ -103,14 +103,15 @@ class MainWindow(QMainWindow):
         self.orphans: list[dict] = []   # 删掉字以后留下的空框（只画，不参与文字）
         self.lines: list[dict] = []
         self.cur_page: dict | None = None
+        self._training_confirmed = False
         self.cur_positions: list[int] = []
         self.dirty = False
         # 框字绑定：开=删框也删字、加框补占位；关=框只是图片标注，不动文本
         self.box_bound = db.get_setting("box_char_bound", "1") == "1"
         self.edit_mode = False
         self.history: list[tuple[str, int]] = []
-        self._undo: list[tuple[str, list[dict], list[dict]]] = []
-        self._redo: list[tuple[str, list[dict], list[dict]]] = []
+        self._undo = []
+        self._redo = []
         # 每次启动先留一份库：手工调框很贵，出事了还能退回去
         try:
             db.backup_db("start")
@@ -354,6 +355,7 @@ class MainWindow(QMainWindow):
         act_sim.setShortcut("Ctrl+Shift+L")
         act_sim.triggered.connect(self.search_similar)
         act_boxes = QAction("显示框", self)
+        self.act_boxes = act_boxes
         act_boxes.setCheckable(True)
         act_boxes.setChecked(False)
         act_boxes.setShortcut("Ctrl+B")
@@ -752,6 +754,7 @@ class MainWindow(QMainWindow):
         self.text.cursorMoved.connect(self.on_text_cursor)
         self.text.textEdited.connect(self.on_text_edited)
         self.text.returnPressed.connect(self.toggle_lock)
+        self.image.extraClicked.connect(self.pick_char_model, Qt.QueuedConnection)
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
         self.image.areaSelected.connect(self.on_area)
@@ -774,6 +777,17 @@ class MainWindow(QMainWindow):
         self.mode_bar.setStyleSheet(
             "background:#2b3446;color:#cfe3ff;border:1px solid #3d5a80;"
             "border-radius:3px;padding:3px 8px;")
+        controls = QHBoxLayout()
+        self.box_source = QLabel()
+        controls.addWidget(self.box_source, 1)
+        self.confirm_boxes = QPushButton("确认字框")
+        self.confirm_boxes.setToolTip("确认当前主图上的字框并加入本书训练集，不会立即训练")
+        self.confirm_boxes.clicked.connect(self.confirm_main_boxes)
+        controls.addWidget(self.confirm_boxes)
+        self.train_btn = QPushButton("训练 YOLO…")
+        self.train_btn.clicked.connect(self.train_boxes)
+        controls.addWidget(self.train_btn)
+        lay.addLayout(controls)
         lay.addWidget(self.mode_bar)
         lay.addWidget(split)
 
@@ -866,7 +880,7 @@ class MainWindow(QMainWindow):
         self.page_label = QLabel("")
         self.statusBar().addPermanentWidget(self.page_label)
         self.lock_label = QLabel("")
-        self.lock_label.setToolTip("这本书里已经「确定截取框」的页数，只有这些页能进训练集")
+        self.lock_label.setToolTip("这本书已确认可供训练的页数")
         self.statusBar().addPermanentWidget(self.lock_label)
 
     def _update_lock_label(self, book_id: str | None = None) -> None:
@@ -875,7 +889,7 @@ class MainWindow(QMainWindow):
             self.lock_label.setText("")
             return
         pages = db.pages_of(bid)
-        done = sum(1 for p in pages if p["boxes_locked"])
+        done = sum(1 for p in pages if self._is_confirmed(p["id"]))
         self.lock_label.setText(f"已确认框 {done}/{len(pages)} 页")
 
     # ---------------- tree ----------------
@@ -1142,13 +1156,13 @@ class MainWindow(QMainWindow):
         self._redo.clear()
 
     def _page_state(self):
-        return self.cur_page["id"], [dict(c) for c in self.chars], [dict(o) for o in self.orphans]
+        return self.cur_page["id"], [dict(c) for c in self.chars], [dict(o) for o in self.orphans], self.cur_page["engine"]
 
     def _restore_edit(self, src, dst, label):
         if not src:
             self.status.setText(f"没有可以{label}的操作")
             return
-        pid, chars, orphans = src[-1]
+        pid, chars, orphans, engine = src[-1]
         if not self.cur_page or self.cur_page["id"] != pid:
             if self.dirty:
                 self.save_now()
@@ -1161,10 +1175,12 @@ class MainWindow(QMainWindow):
         if self.cur_page["text_locked"] and build_text(chars)[0] != build_text(self.chars)[0]:
             self._text_locked_hint()
             return
-        db.save_page(pid, chars=chars, orphans=orphans)
+        db.save_page(pid, chars=chars, orphans=orphans, engine=engine)
         dst.append(self._page_state())
         src.pop()
         self.load_page(pid)
+        if engine == "YOLO":
+            self._sync_main_boxes()
         self.status.setText(f"已{label}一步")
 
     def undo(self) -> None:
@@ -1185,7 +1201,13 @@ class MainWindow(QMainWindow):
         self.lines = page["lines"]
         img = pipeline.page_image_path(pid)
         path = str(img) if img.exists() else page["image_path"]
+        if page["engine"] == "YOLO" and not getattr(self, "_box_visibility_chosen", False):
+            self.act_boxes.blockSignals(True)
+            self.act_boxes.setChecked(True)
+            self.act_boxes.blockSignals(False)
+            self.image.show_boxes = True
         self.image.set_page(path, self.chars, self.orphans)
+        self._box_controls()
         # 窗口还没显示完时视口尺寸不准，等一拍再按宽度铺一次
         QTimer.singleShot(60, self.image.fit_width)
         text, positions, self.line_starts = build_text(self.chars)
@@ -1204,7 +1226,7 @@ class MainWindow(QMainWindow):
         self.act_lock_text.setChecked(text_on)
         self.act_lock_boxes.setChecked(box_on)
         self.text.setReadOnly(text_on)
-        self.image.boxes_locked = box_on
+        self.image.boxes_locked = box_on or getattr(self, "_training_confirmed", False)
 
     def set_page_lock(self, which: str, on: bool) -> None:
         if not self.cur_page:
@@ -1227,8 +1249,11 @@ class MainWindow(QMainWindow):
         return False
 
     def _boxes_locked_hint(self) -> bool:
+        if self.cur_page and self._training_confirmed:
+            self.status.setText("字框已确认，请先点击「取消确认」")
+            return True
         if self.cur_page and self.cur_page.get("boxes_locked"):
-            self.status.setText("截取框已锁定：先在「页面 → 确定截取框」里解锁")
+            self.status.setText("请先在「页面 → 锁定字框」里解锁")
             return True
         return False
 
@@ -1290,6 +1315,8 @@ class MainWindow(QMainWindow):
             self._snapshot()
             c = self.chars[idx]
             c.update({"x0": x0, "y0": y0, "x1": x1, "y1": y1})
+            if "yolo_score" in c:
+                c["yolo_score"] = -1
             self.dirty = True
 
     # ---------------- text/char sync ----------------
@@ -1307,7 +1334,7 @@ class MainWindow(QMainWindow):
         if self._text_locked_hint():
             self.text.set_page_text(old_text)
             return
-        if self.cur_page.get("boxes_locked"):
+        if self.cur_page.get("boxes_locked") or self._training_confirmed:
             # 锁框时允许逐字替换，不能增删或拆分已有框。
             parts = new_text.split("\n")
             if (list(map(len, parts)) != list(map(len, old_text.split("\n")))
@@ -1538,6 +1565,11 @@ class MainWindow(QMainWindow):
         self.cur_page = db.load_page(self.cur_page["id"])
         self.dirty = False
         self.status.setText("已保存")
+        if self.cur_page["engine"] == "YOLO" and not self._training_confirmed:
+            try:
+                self._sync_main_boxes()
+            except Exception as exc:
+                self.status.setText(f"正文已保存，校框同步失败：{exc}")
 
     def autosave(self) -> None:
         if self.dirty and self.cur_page:
@@ -1614,7 +1646,7 @@ class MainWindow(QMainWindow):
         n = 0
         for i, c in enumerate(self.chars):
             ch = (c.get("t") or "").strip()
-            if not ch or c.get("punct") or c.get("st") in ("deleted", "nobox"):
+            if not ch or c.get("punct") or c.get("yolo_missing") or c.get("st") in ("deleted", "nobox"):
                 continue
             if not all_chars and c.get("st", "ok") != "ok":
                 continue
@@ -1744,7 +1776,7 @@ class MainWindow(QMainWindow):
 
     def _update_page_stats(self) -> None:
         """按「字表」而不是按右栏文本算：标点不算字，没框的字也算字（方便对比框）。"""
-        boxes = 0
+        boxes = sum(1 for o in self.orphans if o.get("yolo_extra"))
         chars = 0
         letters = []
         for c in self.chars:
@@ -2431,6 +2463,7 @@ class MainWindow(QMainWindow):
         self.mode_bar.setVisible(bool(text))
 
     def toggle_boxes(self, on: bool) -> None:
+        self._box_visibility_chosen = True
         self.image.toggle_boxes(on)
         self.update_mode_bar()
 
@@ -2547,12 +2580,12 @@ class MainWindow(QMainWindow):
         if self._boxes_locked_hint():
             return
         """清掉删字后留下的空框（它们只画在图上，不参与文字）。"""
-        if not self.orphans:
+        if not any(not o.get("yolo_extra") for o in self.orphans):
             self.status.setText("本页没有空框")
             return
-        n = len(self.orphans)
+        n = sum(not o.get("yolo_extra") for o in self.orphans)
         self._snapshot()
-        self.orphans = []
+        self.orphans = [o for o in self.orphans if o.get("yolo_extra")]
         self.image.set_page(str(pipeline.page_image_path(self.cur_page["id"])), self.chars, self.orphans)
         self.dirty = True
         self.save_now()
@@ -3212,6 +3245,84 @@ class MainWindow(QMainWindow):
         if ans == QMessageBox.Yes:
             self.redo_ocr()
 
+    @staticmethod
+    def _box_path(pid):
+        from ..config import DATA_DIR
+        return DATA_DIR / "box_review" / f"{pid}.json"
+
+    def _is_confirmed(self, pid):
+        try:
+            return json.loads(self._box_path(pid).read_text(encoding="utf-8")).get("confirmed") is True
+        except (OSError, ValueError):
+            return False
+
+    def _box_controls(self):
+        checked = self._is_confirmed(self.cur_page["id"])
+        self._training_confirmed = checked
+        self.confirm_boxes.setText("取消确认" if checked else "确认字框")
+        label = "YOLO · 配字待核对" if self.cur_page["engine"] == "YOLO" else "当前页字框"
+        if checked:
+            label += " · 已纳入训练"
+        self.box_source.setText(label)
+        self.box_source.setToolTip("紫色框暂未配字，点击可校框。橙色表示低分或待确认。训练仅使用几何位置。")
+
+    def _sync_main_boxes(self):
+        pid = self.cur_page["id"]
+        path = self._box_path(pid)
+        image = pipeline.page_image_path(pid)
+        boxes = box_layout.boxes_of(self.chars, self.orphans)
+        if path.exists():
+            old = review.load(path, image)
+            if old["confirmed"] or box_layout.same_geometry(old["boxes"], boxes):
+                return
+        review.save(path, review.draft(image, boxes, "main"))
+
+    def confirm_main_boxes(self):
+        if not self.cur_page:
+            return
+        if self.dirty:
+            self.save_now()
+        pid = self.cur_page["id"]
+        image = pipeline.page_image_path(pid)
+        path = self._box_path(pid)
+        try:
+            if self._training_confirmed:
+                record = review.load(path, image)
+                record["confirmed"] = False
+            else:
+                boxes = box_layout.boxes_of(self.chars, self.orphans)
+                review.validate(boxes, self.image._pic_rect.width(), self.image._pic_rect.height())
+                if QMessageBox.question(self, "确认字框",
+                        f"已检查第 {self.cur_page['page_no']} 页的 {len(boxes)} 个框（含紫色未配字框）？\n"
+                        "将以主图上的框更新本页训练标注并锁定。不会立即训练。",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+                record = review.draft(image, boxes, "main")
+                record["confirmed"] = True
+            review.replace_with_backup(path, record)
+            self._box_controls()
+            self._apply_locks(self.cur_page)
+            self._update_lock_label()
+            self.status.setText("已确认。可继续校下一页，或点击「训练 YOLO」。" if record["confirmed"]
+                                else "已退出训练集，可以继续修改字框")
+        except Exception as exc:
+            QMessageBox.warning(self, "无法更新训练标注", str(exc))
+
+    def _use_detection(self, pid, record):
+        page = db.load_page(pid)
+        if page["boxes_locked"]:
+            raise ValueError("本页已锁定字框")
+        from PIL import Image
+        with Image.open(pipeline.page_image_path(pid)) as im:
+            review.validate(record["boxes"], *im.size)
+        chars, spare = box_layout.place(page["chars"], page["orphans"], record["boxes"])
+        if self.cur_page["id"] == pid:
+            self._snapshot()
+        db.save_page(pid, chars=chars, orphans=spare, engine="YOLO")
+        if self.cur_page["id"] == pid:
+            self._box_visibility_chosen = False
+            self.load_page(pid)
+
     def choose_box_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择可信的单类字框模型", "", "YOLO (*.pt)")
         if path:
@@ -3226,10 +3337,29 @@ class MainWindow(QMainWindow):
         else:
             self.status.setText("请先点选要训练的日记页")
 
+    def _detect_boxes(self, pid):
+        from .. import chardet
+        path = self._box_path(pid)
+        model = db.get_setting("char_model", "") or str(path.parent / "pilot.pt")
+        if not Path(model).is_file():
+            model = self.choose_box_model()
+        if not model:
+            return None
+        image = pipeline.page_image_path(pid)
+        self.status.setText("正在本地检测字框…")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            boxes = chardet.detect(image, model, conf=.30)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not boxes:
+            raise ValueError("模型未检测到字框，未修改本页")
+        from PIL import Image
+        with Image.open(image) as im:
+            review.validate(boxes, *im.size)
+        return review.draft(image, boxes, "YOLO")
+
     def pick_char_model(self) -> None:
-        """整本草稿在同一窗口校对。只有明确选择应用才写回对应页。"""
-        from .. import chardet, review
-        from ..config import DATA_DIR
         from .box_review import BoxReview
         if not self.cur_page:
             self.status.setText("请先在左栏点选一页")
@@ -3237,72 +3367,96 @@ class MainWindow(QMainWindow):
         if self.dirty:
             self.save_now()
         pid = self.cur_page["id"]
-        folder = DATA_DIR / "box_review"
-        image = pipeline.page_image_path(pid)
-        path = folder / f"{pid}.json"
+        path = self._box_path(pid)
+        folder = path.parent
         try:
             if not path.exists():
                 if self._boxes_locked_hint():
                     return
-                model = db.get_setting("char_model", "") or str(folder / "pilot.pt")
-                if not Path(model).is_file():
-                    model = self.choose_box_model()
-                if not model:
+                record = self._detect_boxes(pid)
+                if not record:
                     return
-                self.status.setText("正在本地检测字框…")
-                QApplication.setOverrideCursor(Qt.WaitCursor)
-                try:
-                    boxes = chardet.detect(image, model, conf=.30)
-                finally:
-                    QApplication.restoreOverrideCursor()
-                if not boxes:
-                    raise ValueError("模型未检测到字框，未修改本页。")
-                review.save(path, review.draft(image, boxes))
+                review.save(path, record)
+            elif self.cur_page["engine"] == "YOLO" and not self._training_confirmed:
+                self._sync_main_boxes()
             pages = [(p["page_no"], p["id"], pipeline.page_image_path(p["id"]))
-                     for p in db.pages_of(self.cur_page["book_id"])
-                     if (folder / (p["id"] + ".json")).exists()]
+                     for p in db.pages_of(self.cur_page["book_id"]) if self._box_path(p["id"]).exists()]
             start = next(i for i, item in enumerate(pages) if item[1] == pid)
             dlg = BoxReview(folder, pages, self, start=start)
             try:
-                if dlg.exec() != QDialog.Accepted:
-                    self.status.setText("校框进度已单独保存，正文和原框未变")
-                    return
-                _, target, image = pages[dlg.index]
-                record = review.load(dlg.path, image)
+                apply = dlg.exec() == QDialog.Accepted
+                changed = set(dlg.changed)
+                target = dlg.index
             finally:
                 dlg.guard.unlock()
                 dlg.deleteLater()
-            page = db.load_page(target)
-            if not record["confirmed"] or page["boxes_locked"]:
-                raise ValueError("请先确认草稿，并检查本页原框是否已锁定")
-            from PIL import Image
-            with Image.open(image) as im:
-                review.validate(record["boxes"], *im.size)
-            mapped = review.map_confirmed(page["chars"], record["boxes"])
-            if mapped == page["chars"]:
-                self.status.setText("原框与草稿坐标已一致")
-                return
-            if QMessageBox.question(self, "应用字框",
-                    f"逐行数量一致，仍可能错配。要替换第 {page['page_no']} 页坐标吗？将先备份，正文不变。",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
-            if db.load_page(target) != page:
-                raise ValueError("本页已变化，请重新加载")
-            db.backup_db("pre-yolo")
-            if target != pid:
-                self.jump_to(target)
-            self._snapshot()
-            db.save_page(target, chars=mapped)
-            self.load_page(target)
-            self.status.setText("已更新坐标，请逐行复核。Ctrl+Z 可撤销。")
+            if apply:
+                changed.add(target)
+            backed_up = False
+            for i in sorted(changed):
+                number, key, image = pages[i]
+                page = db.load_page(key)
+                if page["boxes_locked"]:
+                    continue
+                record = review.load(self._box_path(key), image)
+                current = box_layout.boxes_of(page["chars"], page["orphans"])
+                if box_layout.same_geometry(current, record["boxes"]):
+                    continue
+                if page["engine"] != "YOLO":
+                    if not (apply and i == target and record["confirmed"]):
+                        continue
+                    if QMessageBox.question(self, "应用字框",
+                            f"将替换第 {number} 页字框，按阅读顺序尝试配字。文字和分行保留，可能错配，继续吗？",
+                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                        continue
+                if not backed_up:
+                    db.backup_db("pre-yolo")
+                    backed_up = True
+                self._use_detection(key, record)
+            self._box_controls()
+            self._apply_locks(self.cur_page)
+            self._update_lock_label()
+            self.status.setText("校框已保存，正文未改动")
         except Exception as exc:
-            QMessageBox.warning(self, "未应用字框", str(exc))
+            QMessageBox.warning(self, "校框未完成", str(exc))
+
+    def redo_yolo(self):
+        if not self.cur_page or self._boxes_locked_hint():
+            return
+        if self.dirty:
+            self.save_now()
+        pid = self.cur_page["id"]
+        path = self._box_path(pid)
+        try:
+            page = db.load_page(pid)
+            record = self._detect_boxes(pid)
+            if record is None:
+                return
+            if db.load_page(pid) != page or self._is_confirmed(pid):
+                raise ValueError("页面已变化或已确认，请重新加载")
+            db.backup_db("pre-yolo")
+            review.replace_with_backup(path, record)
+            self._use_detection(pid, record)
+            self.status.setText(f"YOLO 检出 {len(record['boxes'])} 框，正文未改。紫框未配字，请核对。")
+        except Exception as exc:
+            QMessageBox.warning(self, "重跑失败", str(exc))
 
     def redo_boxes_only(self) -> None:
-        """只按现有文字重排字框，不调用 OCR。"""
-        if self._boxes_locked_hint():
+        if not self.cur_page or self._boxes_locked_hint():
             return
-        if not self.cur_page:
+        box = QMessageBox(self)
+        box.setWindowTitle("重跑框")
+        box.setText("选择本页重跑方式。将先备份，再替换本页坐标，正文不变。")
+        box.setInformativeText("YOLO 重新检测整页，可能漏框或错配。按行重排保留原有分行。")
+        yolo = box.addButton("YOLO 检测", QMessageBox.ActionRole)
+        original = box.addButton("按行重排", QMessageBox.ActionRole)
+        cancel = box.addButton("取消", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is yolo:
+            self.redo_yolo()
+            return
+        if box.clickedButton() is not original:
             return
         self.save_now()
         groups: dict[int, list[str]] = {}
@@ -3311,8 +3465,6 @@ class MainWindow(QMainWindow):
         lines = ["".join(v) for _, v in sorted(groups.items())]
         lines = [t for t in lines if t.strip()]
         if not lines:
-            return
-        if QMessageBox.question(self, "重跑框", "文字不动，只按现有文字重排字框。继续？") != QMessageBox.Yes:
             return
         try:
             db.backup_db("pre-rebox")

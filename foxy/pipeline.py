@@ -394,6 +394,8 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
             raise RuntimeError("原分行或字块发生变化，未保存")
         if old.get("st") not in {"nobox", "figure"} and not old.get("punct"):
             ln = page_new["lines"][li]
+            old.pop("yolo_score", None)
+            old.pop("yolo_missing", None)
             old.update(x0=new["x0"], x1=new["x1"], y0=new.get("y0", ln["y0"]), y1=new.get("y1", ln["y1"]))
     hs = sorted(c["y1"] - c["y0"] for c in
                 (c for ln in page_new["lines"] for c in ln["chars"])
@@ -403,7 +405,8 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
         if hs[len(hs) // 2] > want * 1.8:
             raise RuntimeError("重排出来的框比行高还高一截，这一页先别重排，改用「重跑 OCR」。")
     lines = [{k:v for k,v in ln.items() if k in {"x0","x1","y0","y1"}} for ln in page_new["lines"]]
-    db.save_page(pid, chars=chars, lines=lines, engine="relayout")
+    spare = [o for o in page["orphans"] if not o.get("yolo_extra")]
+    db.save_page(pid, chars=chars, lines=lines, orphans=spare, engine="relayout")
 
 
 def rotate_page(pid: str, deg: float) -> None:

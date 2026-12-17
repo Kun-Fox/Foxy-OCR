@@ -36,6 +36,15 @@ def save(path, record):
         tmp.unlink(missing_ok=True)
 
 
+def replace_with_backup(path, record):
+    if path.exists():
+        from datetime import datetime
+        old = json.loads(path.read_text(encoding="utf-8"))
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        save(path.parent / "history" / f"{path.stem}-{stamp}.json", old)
+    save(path, record)
+
+
 def validate(boxes, width, height):
     seen = set()
     if not boxes:

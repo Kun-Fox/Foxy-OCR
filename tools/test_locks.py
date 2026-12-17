@@ -73,11 +73,17 @@ assert w.chars[0]["t"] == "测"
 Image.new("RGB", (120,120)).save(pipeline.page_image_path(pid))
 QFileDialog.getOpenFileName = lambda *args: ("dummy.pt", "")
 QMessageBox.question = lambda *args: QMessageBox.Yes
+def fail_on_warning(*args):
+    raise AssertionError(args[-1])
+QMessageBox.warning = fail_on_warning
 chardet.detect = lambda *args, **kwargs: [[24, 22, 66, 66, .8]]
 BoxReview.exec = lambda dlg: (dlg.toggle_confirmed(), BoxReview.Accepted)[1]
 w.pick_char_model()
 assert db.load_page(pid)["chars"][0]["x0"] == 24
 assert w.text.toPlainText() == "测"
+assert w.image.boxes_locked
+w.confirm_main_boxes()
+assert not w.image.boxes_locked
 w.undo()
 assert db.load_page(pid)["chars"][0]["x0"] == 10
 print("ALL PASS")
