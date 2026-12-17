@@ -30,7 +30,7 @@ def train_book(window, book_id):
         if len(ids) < 2:
             QMessageBox.information(window, "训练字框模型",
                 f"本书已确认 {len(ids)} 页草稿。至少需要 2 页，分别用于训练和验证。\n"
-                "在「校框」中检查完一页后点「确认本页用于训练」。")
+                "检查字框后，点击主窗口下方的「确认字框」。")
             return
         choice = QMessageBox(window)
         choice.setWindowTitle("训练字框模型")

@@ -28,18 +28,18 @@ w.load_page(pid)
 
 m = w.char_menu(5)
 subs = {a.text(): a.menu() for a in m.actions() if a.menu()}
-assert "改字（会改右边的文本）" in subs, list(subs)
-assert "改框（不动文本）" in subs, list(subs)
+assert "改字" in subs, list(subs)
+assert "改框" in subs, list(subs)
 assert "标注" in subs, list(subs)
 assert "字库" in subs, list(subs)
 
-text_items = [a.text() for a in subs["改字（会改右边的文本）"].actions()]
-box_items = [a.text() for a in subs["改框（不动文本）"].actions()]
-assert any("这个字是" in t for t in text_items), text_items
+text_items = [a.text() for a in subs["改字"].actions()]
+box_items = [a.text() for a in subs["改框"].actions()]
+assert any("修改文字" in t for t in text_items), text_items
 assert any("删除此框" in t for t in box_items), box_items
-# 改字里不该出现「删除此框」，改框里不该出现「这个字是」
+# 改字里不该出现「删除此框」，改框里不该出现「修改文字」
 assert not any("删除此框" in t for t in text_items)
-assert not any("这个字是" in t for t in box_items)
+assert not any("修改文字" in t for t in box_items)
 
 print("ALL PASS")
 shutil.rmtree(TMP, ignore_errors=True)

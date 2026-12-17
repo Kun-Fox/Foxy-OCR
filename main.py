@@ -39,6 +39,8 @@ def asset(name: str) -> Path:
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Foxy-OCR")
+    from foxy.ui.workspace import apply_theme
+    apply_theme()
     lock = QLockFile(str(DATA_DIR / ".foxy.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
