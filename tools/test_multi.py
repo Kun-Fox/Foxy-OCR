@@ -57,7 +57,7 @@ w.chars[10]["x1"] = w.chars[10]["x0"] + 90
 w.split_multi()
 check("切分后界面已同步", len(w.image.rects) == len(w.chars))
 check("切分后多 2 个字", len(w.chars) == before + 2)
-check("新字是 ▢ 且待确认", [c["t"] for c in w.chars[11:13]] == ["▢", "▢"]
+check("新字是 △ 且待确认", [c["t"] for c in w.chars[11:13]] == ["△", "△"]
       and all(c["st"] == "unknown" for c in w.chars[11:13]))
 check("切出来的框横向依次排开", w.chars[10]["x0"] < w.chars[11]["x0"] < w.chars[12]["x0"])
 

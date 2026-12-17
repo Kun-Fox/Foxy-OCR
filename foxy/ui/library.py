@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import db
+from .. import db, pipeline
 
 try:
     from pypinyin import lazy_pinyin
@@ -116,6 +116,8 @@ class LibraryDialog(QDialog):
         db.set_setting("lib_order", str(self.order.currentIndex()))
         kw = self.edit.text().strip()
         self._counts = {r["ch"]: r["n"] for r in db.char_counts()}
+        self._counts.pop("△", None)
+        self.pending = list(db.pending_chars())
         if kw:
             self._counts = {k: v for k, v in self._counts.items() if k in kw}
         self._build_tree(kw)
@@ -128,6 +130,9 @@ class LibraryDialog(QDialog):
         root = QTreeWidgetItem([f"全部（{total} 张 / {len(self._counts)} 字）"])
         root.setData(0, Qt.UserRole, ("all", ""))
         self.tree.addTopLevelItem(root)
+        pending = QTreeWidgetItem([f"△ 待识别（{len(self.pending)} 字）"])
+        pending.setData(0, Qt.UserRole, ("pending", "△"))
+        self.tree.addTopLevelItem(pending)
 
         by_letter: dict[str, list[str]] = {}
         for ch in self._counts:
@@ -144,13 +149,18 @@ class LibraryDialog(QDialog):
                 ln.addChild(cnode)
 
         self.tree.blockSignals(False)
-        self.tree.setCurrentItem(root)
+        self.tree.setCurrentItem(pending if kw == "△" else root)
 
     def _select_changed(self) -> None:
         it = self.tree.currentItem()
         self._sel = tuple(it.data(0, Qt.UserRole)) if it else ("all", "")
         self._offset = 0
         # 「全部」「字母」只是索引，不进网格：没点具体某个字之前一张图都不解码。
+        if self._sel[0] == "pending":
+            self.list.clear()
+            self._more = False
+            self._render_pending()
+            return
         if self._sel[0] != "char":
             self.list.clear()
             self._more = False
@@ -185,15 +195,41 @@ class LibraryDialog(QDialog):
             self.list.addItem(item)
         self._offset += len(rows)
         if len(rows) == PAGE:
-            more = QListWidgetItem("＋ 更多（点一下再加载 %d 张）" % PAGE)
+            more = QListWidgetItem(LOAD_MORE)
             more.setToolTip("按页取图：只加载点到的部分，几十万张也不会卡")
             self.list.addItem(more)
             self._more = True
         self._update_tip()
 
+    def _render_pending(self):
+        if self._more:
+            self.list.takeItem(self.list.count() - 1)
+        last = None
+        for pid, number, idx, c in self.pending[self._offset:self._offset + PAGE]:
+            if last != pid:
+                image = QPixmap(str(pipeline.page_image_path(pid)))
+                last = pid
+            x, y = c["x0"], c["y0"]
+            w, h = c["x1"] - x, c["y1"] - y
+            good = not image.isNull() and w >= 3 and h >= 3 and not c.get("yolo_missing")
+            icon = QIcon(image.copy(x, y, w, h)) if good else QIcon()
+            label = f"第 {number} 页" + ("" if good else " · 缺框")
+            item = QListWidgetItem(icon, label)
+            item.setToolTip(f"第 {number} 页 · 第 {idx+1} 字，双击回到原文")
+            item.setData(Qt.UserRole, (pid, idx, None))
+            self.list.addItem(item)
+            self._offset += 1
+        self._more = self._offset < len(self.pending)
+        if self._more:
+            self.list.addItem(LOAD_MORE)
+        self.tip.setText(f"待识别 {len(self.pending)} 字 · 双击回原页比对，改成正确的字后自动移出")
+
     def _load_more(self) -> None:
         if self._more:
-            self._render_list(reset=False)
+            if self._sel[0] == "pending":
+                self._render_pending()
+            else:
+                self._render_list(reset=False)
 
     def _update_tip(self) -> None:
         kind, val = self._sel
@@ -218,14 +254,16 @@ class LibraryDialog(QDialog):
 
         menu = QMenu(self)
         act_jump = menu.addAction("跳回这一页")
-        act_del = menu.addAction("删除这张字图")
+        act_del = menu.addAction("删除这张字图") if self._sel[0] != "pending" else None
         chosen = menu.exec(self.list.mapToGlobal(pos))
         if chosen is act_jump:
             self._jump(item)
-        elif chosen is act_del:
+        elif act_del and chosen is act_del:
             self._delete(item)
 
     def _delete(self, item: QListWidgetItem) -> None:
+        if self._sel[0] == "pending":
+            return
         if QMessageBox.question(self, "删除字图", f"从字库里删掉「{item.text()}」的这张图？\n正文不会变。") != QMessageBox.Yes:
             return
         data = item.data(Qt.UserRole) or (None, None, None)

@@ -13,7 +13,7 @@ import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QCursor, QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
     QPushButton, QFileDialog, QInputDialog, QMessageBox, QLabel, QLineEdit, QListWidget,
@@ -330,7 +330,7 @@ class MainWindow(QMainWindow):
         act_save.setShortcut(QKeySequence.Save)
         act_save.triggered.connect(self.save_now)
 
-        act_unknown = QAction("无法确认", self)
+        act_unknown = QAction("△ 待识别", self)
         act_unknown.setShortcut("Ctrl+U")
         act_unknown.triggered.connect(lambda: self.mark_status("unknown"))
         act_del = QAction("删掉这个字（框和文字一起）", self)
@@ -754,7 +754,7 @@ class MainWindow(QMainWindow):
         self.text.cursorMoved.connect(self.on_text_cursor)
         self.text.textEdited.connect(self.on_text_edited)
         self.text.returnPressed.connect(self.toggle_lock)
-        self.image.extraClicked.connect(self.pick_char_model, Qt.QueuedConnection)
+        self.image.extraClicked.connect(self.extra_menu, Qt.QueuedConnection)
         self.image.boxChanged.connect(self.on_box_changed)
         self.image.contextRequested.connect(self.on_image_context)
         self.image.areaSelected.connect(self.on_area)
@@ -780,6 +780,10 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         self.box_source = QLabel()
         controls.addWidget(self.box_source, 1)
+        self.pair_btn = QPushButton("按顺序配字")
+        self.pair_btn.setToolTip("逐行从左到右配对，跳过标点和手动删框的字。保留正文和框的位置。")
+        self.pair_btn.clicked.connect(self.pair_in_order)
+        controls.addWidget(self.pair_btn)
         self.confirm_boxes = QPushButton("确认字框")
         self.confirm_boxes.setToolTip("确认当前主图上的字框并加入本书训练集，不会立即训练")
         self.confirm_boxes.clicked.connect(self.confirm_main_boxes)
@@ -1227,6 +1231,7 @@ class MainWindow(QMainWindow):
         self.act_lock_boxes.setChecked(box_on)
         self.text.setReadOnly(text_on)
         self.image.boxes_locked = box_on or getattr(self, "_training_confirmed", False)
+        self.pair_btn.setEnabled(not self.image.boxes_locked)
 
     def set_page_lock(self, which: str, on: bool) -> None:
         if not self.cur_page:
@@ -1347,7 +1352,7 @@ class MainWindow(QMainWindow):
             for i, (c, t) in enumerate(zip(self.chars, "".join(parts))):
                 if c["t"] != t:
                     db.add_edit(self.cur_page["id"], i, "fix", c["t"], t)
-                    c.update(orig=c.get("orig") or c["t"], t=t, st="fixed")
+                    c.update(orig=c.get("orig") or c["t"], t=t, st="unknown" if t == "△" else "fixed")
             self.image.set_chars(self.chars)
             self.dirty = True
             return
@@ -1360,6 +1365,7 @@ class MainWindow(QMainWindow):
         self._save_box_sidecar("pre-text-edit")
 
         old_chars = [dict(c) for c in self.chars]
+        old_spare = list(self.orphans)
         old_flat = "".join(c["t"] for c in old_chars)
         new_flat = new_text.replace("\n", "")
         if not old_flat:
@@ -1401,6 +1407,19 @@ class MainWindow(QMainWindow):
                 y0, y1 = before["y0"], before["y1"]
             else:
                 x0, y0, y1 = 0, 0, 80
+            # 标点常只有两像素高，不能把它的高度当作新字的高度。
+            if y1 - y0 < 3:
+                ref = next((a for a in (before, after) if a and a["y1"]-a["y0"] >= 3), None)
+                if ref:
+                    y0, y1 = ref["y0"], ref["y1"]
+                else:
+                    y1 = y0 + w
+            width, height = int(self.image._pic_rect.width()), int(self.image._pic_rect.height())
+            if width >= 3 and height >= 3:
+                w, h = min(w, width), min(y1-y0, height)
+                x0 = max(0, min(x0, width-w))
+                y0 = max(0, min(y0, height-h))
+                y1 = y0+h
             return {"x0": x0, "x1": x0 + w, "y0": y0, "y1": y1}
 
         sm = difflib.SequenceMatcher(None, old_flat, new_flat, autojunk=False)
@@ -1468,7 +1487,23 @@ class MainWindow(QMainWindow):
             self.status.setText("无法安全对齐，已撤回本次修改，请分段编辑。")
             return
 
+        for c in out:
+            if c["t"] == "△" and c.get("st") not in ("deleted", "figure", "nobox"):
+                c["st"] = "unknown"
+                c.pop("punct", None)
+        if self.cur_page["engine"] == "YOLO":
+            # 输入文字不应产生假框；有多余框时按顺序消化，删字也保留检测框。
+            for c in out:
+                if c["t"] in layout.PUNCT_SET:
+                    c["punct"] = True
+                elif c.get("st") == "fixed":
+                    c.pop("punct", None)
+            boxes = box_layout.boxes_of(self.chars, old_spare)
+            if boxes:
+                out, self.orphans = box_layout.place(out, old_spare, boxes)
+                self.image.refresh_extras(self.orphans)
         self.chars = out
+        self._update_page_stats()
         text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         self.image.set_chars(self.chars)
@@ -1646,7 +1681,7 @@ class MainWindow(QMainWindow):
         n = 0
         for i, c in enumerate(self.chars):
             ch = (c.get("t") or "").strip()
-            if not ch or c.get("punct") or c.get("yolo_missing") or c.get("st") in ("deleted", "nobox"):
+            if not ch or ch == "△" or c.get("st") == "unknown" or c.get("punct") or c.get("yolo_missing") or c.get("st") in ("deleted", "nobox"):
                 continue
             if not all_chars and c.get("st", "ok") != "ok":
                 continue
@@ -1798,6 +1833,12 @@ class MainWindow(QMainWindow):
             tip = f"  ⚠ 框比字多 {diff}"
         elif diff < 0:
             tip = f"  ⚠ 框比字少 {-diff}"
+        if self.cur_page and self.cur_page["engine"] == "YOLO":
+            extra = sum(bool(o.get("yolo_extra")) for o in self.orphans)
+            missing = sum(bool(c.get("yolo_missing")) for c in self.chars)
+            skipped = sum(c.get("st") == "nobox" for c in self.chars)
+            tip = "".join(f" · {name} {n}" for name, n in
+                          (("多余框", extra), ("缺框", missing), ("手动删框", skipped)) if n)
         self.page_stats.setText(f"框 {boxes} · 字 {chars} · 词 {words}{tip}")
         self.page_stats.setStyleSheet("color:#e8a33d;" if diff else "color:#9aa4b2;")
 
@@ -1917,11 +1958,10 @@ class MainWindow(QMainWindow):
         if st == "ok" and c.get("orig"):
             c["t"] = c["orig"]
         if st == "unknown":
-            p = self._crop_to_lib(idx, c["t"], "_无法确认")
-            if p:
-                db.add_char_image("△", str(p), self.cur_page["id"], idx, source="unknown")
             c["t"] = "△"
         c["st"] = st
+        if st == "unknown":
+            db.sync_pending(self.cur_page["id"], self.chars)
         db.add_edit(self.cur_page["id"], idx, f"mark_{st}", c.get("orig", ""), c["t"])
         label = {"unknown": "标为无法确认", "deleted": "标为删除", "wrong_kept": "标为错字保留"}.get(st, st)
         self.refresh_view(select=idx)
@@ -1929,7 +1969,7 @@ class MainWindow(QMainWindow):
 
     def _auto_lib(self, idx: int, text: str) -> None:
         """改完字后自动把这张高清字图存进字库（同一页同位置同字只存一次）。"""
-        if not text or text == "△" or not self.cur_page:
+        if not text or text == "△" or not self.cur_page or self.cur_page["engine"] == "YOLO":
             return
         if not (0 <= idx < len(self.chars)):
             return
@@ -2051,7 +2091,9 @@ class MainWindow(QMainWindow):
                 break
             prog.setValue(k)
             QApplication.processEvents()
-            made = pipeline.crop_char(t["image"], t["ch"], str(tmp))
+            if t["ch"].get("yolo_missing") or t["ch"]["x1"] <= t["ch"]["x0"]:
+                continue
+            made = pipeline.crop_char(str(pipeline.page_image_path(t["page_id"])), t["ch"], str(tmp))
             if not made:
                 continue
             h = pipeline.dhash(made)
@@ -2311,17 +2353,20 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getText(self, "改这个字", f"图里这个字是什么？（当前：{old or '空'}）", text=old)
         if not ok:
             return
-        text = text.strip()[:1] or "▢"
+        text = text.strip()[:1] or "△"
         self._snapshot()
         if text != old:
             c["orig"] = c.get("orig") or old
             c["st"] = "fixed"
             db.add_edit(self.cur_page["id"], idx, "fix", old, text)
         c["t"] = text
+        if text == "△":
+            c["st"] = "unknown"
+            c.pop("punct", None)
         self._resync_text()
         self.dirty = True
         db.save_page(self.cur_page["id"], chars=self.chars, orphans=self.orphans, status=self.cur_page["status"])
-        self.refresh_view(idx, True)
+        self.refresh_view(select=idx)
         self.status.setText(f"第 {idx + 1} 字改成「{text}」")
 
     def _resync_text(self) -> None:
@@ -2352,6 +2397,9 @@ class MainWindow(QMainWindow):
             if push:
                 self.history.append((self.cur_page["id"], max(0, self.current_idx())))
         if self.cur_page and self.cur_page["id"] == pid:
+            if 0 <= idx < len(self.chars):
+                self.image.select(idx)
+                self.on_image_char(idx)
             return
         self.load_page(pid)
         self.sync_tree(pid)
@@ -2550,7 +2598,7 @@ class MainWindow(QMainWindow):
             text_menu.addAction("此框改为图表区（替换当前字）", lambda: self.mark_as_figure(idx))
 
             mark_menu = m.addMenu("标注")
-            mark_menu.addAction("无法确认（Ctrl+U）", lambda: self.mark_status("unknown"))
+            mark_menu.addAction("△ 待识别（Ctrl+U）", lambda: self.mark_status("unknown"))
             mark_menu.addAction("标为删除（Shift+Del）", lambda: self.mark_status("deleted"))
             mark_menu.addAction("错字保留（Ctrl+K）", lambda: self.mark_status("wrong_kept"))
             mark_menu.addAction("恢复正常", lambda: self.mark_status("ok"))
@@ -2739,10 +2787,25 @@ class MainWindow(QMainWindow):
         self.update_mode_bar()
 
     def on_box_created(self, x0: int, y0: int, x1: int, y1: int) -> None:
-        if self._boxes_locked_hint() or (self.box_bound and self._text_locked_hint()):
+        if not self.cur_page or self._boxes_locked_hint():
             return
-        """手动画了一个新字框：问一句是什么字，按位置插进 chars。"""
-        if not self.cur_page:
+        if self.dirty:
+            self.save_now()
+        if self.cur_page["engine"] == "YOLO" and any(c.get("yolo_missing") for c in self.chars):
+            boxes = box_layout.boxes_of(self.chars, self.orphans)
+            boxes.append([x0, y0, x1, y1, -1])
+            try:
+                review.validate(boxes, self.image._pic_rect.width(), self.image._pic_rect.height())
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                return
+            self._snapshot()
+            self.chars, self.orphans = box_layout.place(self.chars, self.orphans, boxes)
+            self.image.refresh_extras(self.orphans)
+            self.refresh_view()
+            self.status.setText("已补框并按顺序配字，正文未改。Ctrl+Z 可撤销。")
+            return
+        if self.box_bound and self._text_locked_hint():
             return
         self._snapshot()
         if not self.box_bound:
@@ -2780,12 +2843,12 @@ class MainWindow(QMainWindow):
                 if cx < (c["x0"] + c["x1"]) / 2:
                     idx = i
                     break
-        text = text.strip()
+        text = text.strip() or "△"
         if len(text) > 1:
             text = text[0]
             self.status.setText("一个框只能放一个字，只取了第一个")
         ch = {"t": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
-              "line": line, "st": "fixed", "orig": ""}
+              "line": line, "st": "unknown" if text == "△" else "fixed", "orig": ""}
         self.chars.insert(idx, ch)
         db.add_edit(self.cur_page["id"], idx, "add_box", "", ch["t"])
         self.dirty = True
@@ -2876,7 +2939,7 @@ class MainWindow(QMainWindow):
         self.image.add_mode = on
         self.image.area_mode = False
         self.image.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
-        self.status.setText("在图上拖一个框，补一个漏掉的字" if on else "加字框已关闭")
+        self.status.setText("在图上拖框补漏，缺框时自动按顺序配字" if on else "加字框已关闭")
         self.update_mode_bar()
 
     def on_area(self, x0: int, y0: int, x1: int, y1: int) -> None:
@@ -2928,7 +2991,7 @@ class MainWindow(QMainWindow):
             return True
         r = QMessageBox.question(
             self, "还有没确认的字",
-            f"这一本还有 {left} 个字标着「无法确认」，导出的文本里会是 ▢。\n仍要导出吗？",
+            f"这一本还有 {left} 个字标着「无法确认」，导出的文本里会保留占位符。\n仍要导出吗？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         return r == QMessageBox.Yes
 
@@ -3260,11 +3323,78 @@ class MainWindow(QMainWindow):
         checked = self._is_confirmed(self.cur_page["id"])
         self._training_confirmed = checked
         self.confirm_boxes.setText("取消确认" if checked else "确认字框")
-        label = "YOLO · 配字待核对" if self.cur_page["engine"] == "YOLO" else "当前页字框"
+        label = "YOLO · 顺序配字" if self.cur_page["engine"] == "YOLO" else "当前页字框"
         if checked:
             label += " · 已纳入训练"
         self.box_source.setText(label)
-        self.box_source.setToolTip("紫色框暂未配字，点击可校框。橙色表示低分或待确认。训练仅使用几何位置。")
+        self.pair_btn.setVisible(self.cur_page["engine"] == "YOLO")
+        self.pair_btn.setEnabled(not checked and not self.cur_page["boxes_locked"])
+        self.box_source.setToolTip("绿色已配字，橙色待识别，紫色为多余框。点击紫框可直接补字或删除。")
+
+    def pair_in_order(self):
+        if not self.cur_page or self._boxes_locked_hint():
+            return
+        if self.dirty:
+            self.save_now()
+        boxes = box_layout.boxes_of(self.chars, self.orphans)
+        if not boxes:
+            self.status.setText("当前页没有可配对的框")
+            return
+        chars, spare = box_layout.place(self.chars, self.orphans, boxes)
+        self._snapshot()
+        self.chars, self.orphans = chars, spare
+        self.image.refresh_extras(spare)
+        self.refresh_view()
+        self.save_now()
+        self.status.setText("已按阅读顺序配字，正文和框的位置保留。Ctrl+Z 可撤销。")
+
+    def extra_menu(self, oi):
+        if not self.cur_page or self._boxes_locked_hint():
+            return
+        menu = QMenu(self)
+        add = menu.addAction("补一个字…")
+        pending = menu.addAction("△ 待识别")
+        for act in (add, pending):
+            act.setEnabled(not self.cur_page["text_locked"])
+        delete = menu.addAction("删除这个多余框")
+        choice = menu.exec(QCursor.pos())
+        if choice is delete:
+            self.resolve_extra(oi, "")
+        elif choice is pending:
+            self.resolve_extra(oi, "△")
+        elif choice is add:
+            t, ok = QInputDialog.getText(self, "补一个字", "输入一个字，认不清可填 △")
+            if ok and t.strip():
+                self.resolve_extra(oi, t.strip()[:1])
+
+    def resolve_extra(self, oi, text):
+        if self._boxes_locked_hint() or (text and self._text_locked_hint()):
+            return
+        if not (0 <= oi < len(self.orphans)):
+            return
+        original = self.orphans[oi]
+        if self.dirty:
+            self.save_now()
+        if original not in self.orphans:
+            self.status.setText("正文已更新，请重新选择多余框")
+            return
+        oi = self.orphans.index(original)
+        if not original.get("yolo_extra"):
+            return
+        self._snapshot()
+        c = self.orphans.pop(oi)
+        idx = None
+        if text:
+            c.pop("yolo_extra")
+            idx = len(self.chars)
+            line = self.chars[-1].get("line", 0) if idx else 0
+            c.update(t=text, line=line, st="unknown" if text == "△" else "fixed")
+            self.chars.append(c)
+            db.add_edit(self.cur_page["id"], idx, "add_box", "", text)
+        self.image.refresh_extras(self.orphans)
+        self.refresh_view(select=idx)
+        self.save_now()
+        self.status.setText("已补字" if text else "已删除多余框，Ctrl+Z 可撤销")
 
     def _sync_main_boxes(self):
         pid = self.cur_page["id"]
@@ -3437,7 +3567,7 @@ class MainWindow(QMainWindow):
             db.backup_db("pre-yolo")
             review.replace_with_backup(path, record)
             self._use_detection(pid, record)
-            self.status.setText(f"YOLO 检出 {len(record['boxes'])} 框，正文未改。紫框未配字，请核对。")
+            self.status.setText(f"YOLO 检出 {len(record['boxes'])} 框，已按顺序配字，请核对。")
         except Exception as exc:
             QMessageBox.warning(self, "重跑失败", str(exc))
 
@@ -3660,7 +3790,7 @@ class MainWindow(QMainWindow):
         self.image.multi.clear()
         self.image.set_multi_mode(True)
         self.refresh_view()
-        self.status.setText(f"已切分 {len(idxs)} 个框，每框 {n} 份；右侧多出来的字是 ▢，需要你填")
+        self.status.setText(f"已切分 {len(idxs)} 个框，每框 {n} 份；右侧多出来的字是 △，需要你填")
 
     def _split_one(self, idx: int, n: int) -> None:
         if self._text_locked_hint() or self._boxes_locked_hint():
@@ -3676,7 +3806,7 @@ class MainWindow(QMainWindow):
             d["x0"] = x0 + k * w
             d["x1"] = (x0 + (k + 1) * w) if k < n - 1 else x1
             if k:
-                d["t"] = "▢"
+                d["t"] = "△"
                 d["st"] = "unknown"
                 d.pop("orig", None)
                 d.pop("punct", None)
@@ -3687,6 +3817,8 @@ class MainWindow(QMainWindow):
         """字库是独立窗口：按拼音排序、能删、双击跳回原页。"""
         from .library import LibraryDialog
 
+        if self.dirty:
+            self.save_now()
         dlg = LibraryDialog(self)
         dlg.on_jump = lambda pid, idx: self.jump_to(pid, idx)
         dlg.exec()

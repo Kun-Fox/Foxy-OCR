@@ -22,7 +22,7 @@ class ImageView(QGraphicsView):
     contextRequested = Signal(int, object)    # idx, global pos
     areaSelected = Signal(int, int, int, int) # x0, y0, x1, y1
     boxCreated = Signal(int, int, int, int)   # 手动画的新字框
-    extraClicked = Signal()
+    extraClicked = Signal(int)
     boxesMoved = Signal()                     # 多选整组拖动结束
 
     def __init__(self, parent=None):
@@ -94,12 +94,20 @@ class ImageView(QGraphicsView):
         self._draw_orphans(orphans or [])
         self.fit_width()
 
-    def _draw_orphans(self, orphans: list[dict]) -> None:
+    def refresh_extras(self, orphans):
+        for item in self.extra_items:
+            self.scene_.removeItem(item)
+        self.extra_items.clear()
+        self._draw_orphans(orphans, extras_only=True)
+
+    def _draw_orphans(self, orphans: list[dict], extras_only=False) -> None:
         """删掉文字后留下的框：只画出来，不参与点选，也不会被写回文字。"""
         pen = QPen(QColor(150, 150, 150, 190), 1)
         pen.setCosmetic(True)
         pen.setStyle(Qt.DashLine)
-        for o in orphans:
+        for oi, o in enumerate(orphans):
+            if extras_only and not o.get("yolo_extra"):
+                continue
             r = QGraphicsRectItem(QRectF(o["x0"], o["y0"],
                                          max(2, o["x1"] - o["x0"]),
                                          max(2, o["y1"] - o["y0"])))
@@ -109,7 +117,8 @@ class ImageView(QGraphicsView):
             if o.get("yolo_extra"):
                 r.setPen(self._pen_for("wrong_kept", False))
                 r.setData(1, "unmatched")
-                r.setToolTip("未配字的预测框，点击进入校框")
+                r.setData(4, oi)
+                r.setToolTip("多出的框，点击补字、标记待识别或删除")
                 r.setZValue(2)
                 self.extra_items.append(r)
             else:
@@ -128,8 +137,8 @@ class ImageView(QGraphicsView):
             status = c.get("st", "ok")
             if c.get("yolo_missing") or (c.get("t") and c["t"].isspace()):
                 status = "nobox"
-            elif status != "nobox" and 0 <= c.get("yolo_score", 1) < .55:
-                status = "unknown"
+            elif "yolo_score" in c and status == "fixed":
+                status = "ok"
             r.setData(1, status)
             r.setData(2, bool(c.get("punct")))
             r.setData(3, bool(c.get("en")))
@@ -246,7 +255,7 @@ class ImageView(QGraphicsView):
         if ev.button() == Qt.LeftButton and self.extra_items and not self.add_mode:
             item = self.itemAt(ev.position().toPoint())
             if item is not None and item.data(1) == "unmatched":
-                self.extraClicked.emit()
+                self.extraClicked.emit(item.data(4))
                 return
         if ev.button() == Qt.LeftButton and self.multi_mode and not self.boxes_locked:
             pos = self.mapToScene(ev.position().toPoint())
@@ -583,7 +592,7 @@ class ImageView(QGraphicsView):
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.pos())
         if item is not None and item.data(1) == "unmatched":
-            self.extraClicked.emit()
+            self.extraClicked.emit(item.data(4))
             return
         idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) and item.data(0) is not None else -1
         if idx < 0:

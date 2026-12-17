@@ -223,6 +223,47 @@ def update_book(book_id: str, title: str | None = None, year: int | None = None,
     x(f"UPDATE books SET {','.join(sets)} WHERE id=?", args)
 
 
+def sync_pending(pid, chars):
+    """缓存待识别字图，正文仍为索引依据。只更新程序自己生成的缓存。"""
+    from .config import CROP_DIR
+    from . import pipeline
+
+    old = {r["char_idx"]: r for r in q(
+        "SELECT * FROM char_lib WHERE page_id=? AND source='pending' AND ch='△'", (pid,))}
+    for i, c in enumerate(chars):
+        if c.get("st") != "unknown" or c.get("yolo_missing"):
+            continue
+        if c["x1"]-c["x0"] < 3 or c["y1"]-c["y0"] < 3:
+            continue
+        key = ",".join(str(c[k]) for k in ("x0", "y0", "x1", "y1"))
+        row = old.pop(i, None)
+        if row and row["note"] == key and Path(row["crop_path"]).is_file():
+            continue
+        folder = CROP_DIR / "_pending"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            crop = pipeline.crop_char(str(pipeline.page_image_path(pid)), c, str(folder / f"{pid}_{i}.jpg"))
+        except OSError:
+            continue  # 缓存不可写时仍可在待识别区查看原图
+        if crop:
+            if row:
+                x("UPDATE char_lib SET crop_path=?,note=? WHERE id=?", (crop, key, row["id"]))
+            else:
+                add_char_image("△", crop, pid, i, source="pending", note=key)
+    for row in old.values():
+        x("DELETE FROM char_lib WHERE id=? AND source='pending'", (row["id"],))
+
+
+def pending_chars():
+    """按当前正文建立待识别列表，改字、撤销、移动字框后不会留下过期样本。"""
+    for p in q("""SELECT id,page_no,date,chars_json FROM pages
+                  WHERE chars_json LIKE '%△%' OR chars_json LIKE '%"unknown"%'
+                  ORDER BY book_id,page_no"""):
+        for i, c in enumerate(json.loads(p["chars_json"])):
+            if c.get("st") == "unknown" or (c.get("t") == "△" and c.get("st") not in ("deleted", "figure")):
+                yield p["id"], p["page_no"], i, c
+
+
 def unknown_chars(book_id: str) -> list[dict]:
     """整本里所有“待确认”的字，供字库自动补全用。"""
     out = []
@@ -271,6 +312,10 @@ def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
     if lines is not None:
         sets.append("lines_json=?"); args.append(json.dumps(lines, ensure_ascii=False))
     if chars is not None:
+        for c in chars:
+            if c.get("t") == "△" and c.get("st", "ok") in ("ok", "fixed"):
+                c["st"] = "unknown"
+                c.pop("punct", None)
         sets.append("chars_json=?"); args.append(json.dumps(chars, ensure_ascii=False))
     if orphans is not None:
         sets.append("orphan_json=?"); args.append(json.dumps(orphans, ensure_ascii=False))
@@ -285,6 +330,8 @@ def save_page(pid: str, *, lines: list | None = None, chars: list | None = None,
     sets.append("updated_at=?"); args.append(now())
     args.append(pid)
     x(f"UPDATE pages SET {', '.join(sets)} WHERE id=?", args)
+    if chars is not None:
+        sync_pending(pid, chars)
 
 
 def load_page(pid: str) -> dict | None:
@@ -324,7 +371,7 @@ def chars_with_phash(limit: int = 5000) -> list[sqlite3.Row]:
     return q(
         "SELECT c.*, p.date AS page_date, p.book_id AS book_id, p.page_no AS page_no "
         "FROM char_lib c LEFT JOIN pages p ON p.id = c.page_id "
-        "WHERE c.phash<>'' ORDER BY c.created_at DESC LIMIT ?",
+        "WHERE c.phash<>'' AND c.ch<>'△' ORDER BY c.created_at DESC LIMIT ?",
         (limit,),
     )
 

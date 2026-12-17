@@ -50,8 +50,10 @@ def validate(boxes, width, height):
     if not boxes:
         raise ValueError("没有字框")
     for i, (x, y, r, b, score) in enumerate(boxes, 1):
-        if not (0 <= x < r <= width and 0 <= y < b <= height and r-x >= 3 and b-y >= 3):
-            raise ValueError(f"第 {i} 个框过小或超出图片边界")
+        if x < 0 or y < 0 or r > width or b > height:
+            raise ValueError(f"第 {i} 个框超出图片边界：({x}, {y}) 到 ({r}, {b})，图片 {width} × {height}")
+        if r-x < 3 or b-y < 3:
+            raise ValueError(f"第 {i} 个框过小：{r-x} × {b-y} 像素，宽高至少各 3 像素。请调整或删除该框。")
         if (x,y,r,b) in seen:
             raise ValueError(f"第 {i} 个框与另一个框完全重复")
         seen.add((x,y,r,b))
