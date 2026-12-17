@@ -80,6 +80,51 @@ def letter_boxes(box, count, gray=None):
     return [[x+a, y, x+b, bottom, -1] for a, b in zip(cuts, cuts[1:])]
 
 
+def word_span(chars, idx):
+    """只选择同一行连续的英文字母，不越过标点或空格。"""
+    def letter(i):
+        return (0 <= i < len(chars) and chars[i].get("line") == chars[idx].get("line")
+                and eligible(chars[i]) and re.fullmatch("[A-Za-z]", chars[i]["t"]))
+    if not 0 <= idx < len(chars) or not letter(idx):
+        return None
+    start, end = idx, idx+1
+    while letter(start-1):
+        start -= 1
+    while letter(end):
+        end += 1
+    return (start, end) if end-start > 1 else None
+
+
+def merge_word(chars, orphans, idx, count):
+    span = word_span(chars, idx)
+    if not span:
+        raise ValueError("请选择同一行内连续的英文字母。")
+    start, end = span
+    group = chars[start:end]
+    used = boxes_of(group[:count], [])
+    if not 1 <= count <= len(group) or len(used) != count:
+        raise ValueError("实际框数不足，请检查单词占用的框数。")
+    if len(group_lines(used)) != 1 or any(a[0] >= b[0] for a, b in zip(used, used[1:])):
+        raise ValueError("所选框跨行或顺序不对，请检查实际框数。")
+    word = dict(group[0], t="".join(c["t"] for c in group),
+                x0=min(b[0] for b in used), y0=min(b[1] for b in used),
+                x1=max(b[2] for b in used), y1=max(b[3] for b in used), yolo_score=-1)
+    if any(c.get("orig") for c in group):
+        word["orig"] = "".join(c.get("orig") or c["t"] for c in group)
+    result = [dict(c) for c in chars]
+    result[start:end] = [word]
+    spare = [dict(o) for o in orphans]
+    if count < len(group):
+        # 检测器已将几个字母视作同一框，后续误配的框还给后文。
+        boxes = boxes_of(chars, orphans)
+        pos = len(boxes_of(chars[:start], []))
+        boxes[pos:pos+count] = boxes_of([word], [])
+        result, spare = renumber(result, spare, boxes=boxes)
+    if build_text(result)[0] != build_text(chars)[0]:
+        raise ValueError("合并将改变正文，已取消。")
+    return result, spare
+
+
 def split_letters(chars, orphans, idx, count, gray=None):
     if not 0 <= idx < len(chars):
         raise ValueError("请先选中英文所在的字框。")

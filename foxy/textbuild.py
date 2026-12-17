@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import bisect
+import difflib
+import re
 
 
 FIGURE_MARK = "▢"
@@ -40,6 +42,43 @@ def build_text(chars: list[dict]) -> tuple[str, list[int], list[int]]:
         out.append(t)
         offset += len(t)
     return "".join(out), positions, line_starts
+
+
+def edit_units(chars, text):
+    """按框而非字符串下标对齐。新词默认一框，已拆分的英文保持逐字母。"""
+    old, positions, _ = build_text(chars)
+    by_pos = dict(zip(positions, chars))
+    pattern = r"[A-Za-z]+|[^\n]"
+    before = list(re.finditer(pattern, old))
+    after = list(re.finditer(pattern, text))
+    matcher = difflib.SequenceMatcher(None, [m[0] for m in before],
+                                      [m[0] for m in after], autojunk=False)
+    groups = {}
+    for _, i, end, j, stop in matcher.get_opcodes():
+        for a, b in zip(range(i, end), range(j, stop)):
+            m = before[a]
+            if len(m[0]) <= 1:
+                continue
+            lengths = [len(by_pos[k]["t"]) for k in range(m.start(), m.end()) if k in by_pos]
+            if len(lengths) > 1:
+                word = after[b][0]
+                if sum(lengths) == len(word):
+                    parts, offset = [], 0
+                    for size in lengths:
+                        parts.append(word[offset:offset+size])
+                        offset += size
+                    groups[b] = parts
+                else:
+                    groups[b] = list(word)
+    units, lines = [], []
+    offset = line = 0
+    for i, m in enumerate(after):
+        line += m.start() - offset  # 正则只跳过换行
+        offset = m.end()
+        parts = groups.get(i, [m[0]])
+        units.extend(parts)
+        lines.extend([line] * len(parts))
+    return units, lines
 
 
 def position_to_char(positions: list[int], pos: int) -> int | None:

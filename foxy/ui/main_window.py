@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import box_layout, db, issues, layout, ocr, pipeline, review, similar
-from ..textbuild import build_text, position_to_char
+from ..textbuild import build_text, edit_units
 from ..config import CROP_DIR, THUMB_DIR
 from . import workspace
 from .image_view import ImageView
@@ -1273,7 +1273,7 @@ class MainWindow(QMainWindow):
 
     def on_image_char(self, idx: int) -> None:
         if 0 <= idx < len(self.cur_positions):
-            self.text.highlight(self.cur_positions[idx], 1)
+            self.text.highlight(self.cur_positions[idx], max(1, len(self.chars[idx]["t"])))
             self.image.setFocus(Qt.MouseFocusReason)
             if self.lib_dock.isVisible():
                 self.update_preview(idx)
@@ -1296,7 +1296,7 @@ class MainWindow(QMainWindow):
 
     def on_image_hover(self, idx: int) -> None:
         if 0 <= idx < len(getattr(self, "cur_positions", [])):
-            self.text.set_hover(self.cur_positions[idx], 1)
+            self.text.set_hover(self.cur_positions[idx], max(1, len(self.chars[idx]["t"])))
             if 0 <= idx < len(self.chars):
                 c = self.chars[idx]
                 st = {"ok": "正常", "fixed": "改过", "unknown": "待确认",
@@ -1350,58 +1350,40 @@ class MainWindow(QMainWindow):
         if self._text_locked_hint():
             self.text.set_page_text(old_text)
             return
+        if any(len(c["t"]) != 1 and not re.fullmatch("[A-Za-z]+", c["t"]) for c in self.chars):
+            self.text.set_page_text(old_text)
+            self.status.setText("含空框或特殊多字框，请先用右键逐框修改。")
+            return
+        new_flat, lines = edit_units(self.chars, new_text)
         if self.cur_page.get("boxes_locked") or self._training_confirmed:
-            # 锁框时允许逐字替换，不能增删或拆分已有框。
-            parts = new_text.split("\n")
-            if (list(map(len, parts)) != list(map(len, old_text.split("\n")))
-                    or any(len(c["t"]) != 1 for c in self.chars)):
+            # 逐框替换，允许单词在原框内变长或变短。
+            if (len(new_flat) != len(self.chars) or
+                    build_text([dict(c, t=t) for c, t in zip(self.chars, new_flat)])[0] != new_text):
                 self.text.set_page_text(old_text)
                 self.status.setText("框已锁定，增删字或换行前请解锁。")
                 return
             self._snapshot()
             self._save_box_sidecar("pre-text-edit")
-            for i, (c, t) in enumerate(zip(self.chars, "".join(parts))):
+            for i, (c, t) in enumerate(zip(self.chars, new_flat)):
                 if c["t"] != t:
                     db.add_edit(self.cur_page["id"], i, "fix", c["t"], t)
                     c.update(orig=c.get("orig") or c["t"], t=t, st="unknown" if t == "△" else "fixed")
+            _, self.cur_positions, self.line_starts = build_text(self.chars)
             self.image.set_chars(self.chars)
             self.dirty = True
-            return
-        if any(len(c["t"]) != 1 for c in self.chars):
-            # difflib 的字符下标不能直接索引含英文词或无字框的记录。
-            self.text.set_page_text(old_text)
-            self.status.setText("含空框或多字框，请先用右键逐框修改。")
             return
         self._snapshot()
         self._save_box_sidecar("pre-text-edit")
 
         old_chars = [dict(c) for c in self.chars]
         old_spare = list(self.orphans)
-        old_flat = "".join(c["t"] for c in old_chars)
-        new_flat = new_text.replace("\n", "")
+        old_flat = [c["t"] for c in old_chars]
         if not old_flat:
-            # Ctrl+A 删光再粘贴：没有旧字可对，直接按行铺，别都堆到左上角
-            lines0: list[int] = []
-            ln = 0
-            for ch in new_text:
-                if ch == "\n":
-                    ln += 1
-                    continue
-                lines0.append(ln)
-            self.chars = self._redistribute_by_lines(new_flat, lines0, [])
+            self.chars = self._redistribute_by_lines(new_flat, lines, [])
             self._resync_text()
             self.image.set_chars(self.chars)
             self.dirty = True
             return
-
-        # 新文本里每个字属于第几行
-        lines: list[int] = []
-        line = 0
-        for ch in new_text:
-            if ch == "\n":
-                line += 1
-                continue
-            lines.append(line)
 
         widths = sorted(c["x1"] - c["x0"] for c in old_chars if c["x1"] - c["x0"] > 1)
         median_w = widths[len(widths) // 2] if widths else 60
@@ -1491,7 +1473,7 @@ class MainWindow(QMainWindow):
                 continue
 
         got = "".join(c["t"] for c in out)
-        if got != new_flat:
+        if got != "".join(new_flat):
             # 失败时不允许均分覆盖现有手调框。
             self.orphans = self._undo[-1][2]
             self.text.set_page_text(old_text)
@@ -1864,7 +1846,7 @@ class MainWindow(QMainWindow):
         self._update_page_stats()
         if select is not None and 0 <= select < len(self.chars):
             self.image.select(select)
-            self.text.highlight(self.cur_positions[select], 1)
+            self.text.highlight(self.cur_positions[select], max(1, len(self.chars[select]["t"])))
         if select is not None:
             self.update_preview(select)
         self.dirty = True
@@ -2368,7 +2350,10 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getText(self, "改这个字", f"图里这个字是什么？（当前：{old or '空'}）", text=old)
         if not ok:
             return
-        text = text.strip()[:1] or "△"
+        text = text.strip() or "△"
+        if len(text) > 1 and not re.fullmatch("[A-Za-z]+", text):
+            self.status.setText("请输入单个字或一个英文单词")
+            return
         self._snapshot()
         if text != old:
             c["orig"] = c.get("orig") or old
@@ -2421,7 +2406,7 @@ class MainWindow(QMainWindow):
         self.sync_tree(pid)
         if 0 <= idx < len(self.chars):
             self.image.select(idx)
-            self.text.highlight(self.cur_positions[idx], 1)
+            self.text.highlight(self.cur_positions[idx], max(1, len(self.chars[idx]["t"])))
 
     def sync_tree(self, pid: str) -> None:
         self.tree.blockSignals(True)
@@ -2530,7 +2515,7 @@ class MainWindow(QMainWindow):
         self.image.toggle_boxes(on)
         self.update_mode_bar()
 
-    def _redistribute_by_lines(self, flat: str, lines: list[int],
+    def _redistribute_by_lines(self, flat: str | list[str], lines: list[int],
                                old_chars: list[dict]) -> list[dict]:
         """整段粘贴时用：每个字留在它所属的那一行里，横向按行宽均分。"""
         rows = self.lines or []
@@ -2612,6 +2597,9 @@ class MainWindow(QMainWindow):
                                 lambda: self.toggle_en(idx))
 
             box_menu = m.addMenu("改框")
+            if box_layout.word_span(self.chars, idx):
+                merge = box_menu.addAction("整词一框…", lambda: self.merge_word_box(idx))
+                merge.setEnabled(not self.image.boxes_locked)
             split = box_menu.addAction("按字母拆框…", lambda: self.split_letter_box(idx))
             split.setEnabled(not self.image.boxes_locked)
             text_menu.addAction("并入前一个字（删除当前字）", lambda: self.merge_left(idx))
@@ -2846,7 +2834,7 @@ class MainWindow(QMainWindow):
             self.refresh_view(select=idx)
             self.status.setText("字框已添加，正文未更改")
             return
-        text, ok = QInputDialog.getText(self, "补一个字", "这里写的是什么字？（可留空占位）")
+        text, ok = QInputDialog.getText(self, "补一个字", "输入一个字或英文单词（可留空占位）")
         if not ok:
             return
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -2861,9 +2849,9 @@ class MainWindow(QMainWindow):
                     idx = i
                     break
         text = text.strip() or "△"
-        if len(text) > 1:
-            text = text[0]
-            self.status.setText("一个框只能放一个字，只取了第一个")
+        if len(text) > 1 and not re.fullmatch("[A-Za-z]+", text):
+            self.status.setText("请输入单个字或一个英文单词")
+            return
         ch = {"t": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
               "line": line, "st": "unknown" if text == "△" else "fixed", "orig": ""}
         self.chars.insert(idx, ch)
@@ -3360,6 +3348,34 @@ class MainWindow(QMainWindow):
         self.pair_btn.setEnabled(not checked and not self.cur_page["boxes_locked"])
         self.box_source.setToolTip("绿色已配字，橙色待识别，紫色为多余框。点击紫框可直接补字或删除。")
 
+    def merge_word_box(self, idx):
+        if not self.cur_page or self._boxes_locked_hint() or not 0 <= idx < len(self.chars):
+            return
+        if self.dirty:
+            selected = self.chars[idx]
+            self.save_now()
+            if idx >= len(self.chars) or self.chars[idx] != selected:
+                self.status.setText("字框已更新，请重新选择")
+                return
+        span = box_layout.word_span(self.chars, idx)
+        if not span:
+            return
+        group = self.chars[slice(*span)]
+        word = "".join(c["t"] for c in group)
+        default = len(group) if len(box_layout.boxes_of(group, [])) == len(group) else 1
+        count, ok = QInputDialog.getInt(self, "整词一框",
+            f"「{word}」在图中实际占几个框？\n已有整词框选 1，逐字母框选 {len(group)}。"
+            "\n若少于字母数，合并后会按位置重新配字。", default, 1, len(group))
+        if not ok:
+            return
+        try:
+            chars, spare = box_layout.merge_word(self.chars, self.orphans, idx, count)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self._apply_numbering(chars, spare)
+        self.status.setText(f"「{word}」已合为一框。Ctrl+Z 可撤销。")
+
     def split_letter_box(self, idx):
         if not self.cur_page or self._boxes_locked_hint() or not 0 <= idx < len(self.chars):
             return
@@ -3450,11 +3466,14 @@ class MainWindow(QMainWindow):
         elif choice is pending:
             self.resolve_extra(oi, "△")
         elif choice is add:
-            t, ok = QInputDialog.getText(self, "补一个字", "输入一个字，认不清可填 △")
+            t, ok = QInputDialog.getText(self, "补一个字", "输入一个字或英文单词，认不清可填 △")
             if ok and t.strip():
-                self.resolve_extra(oi, t.strip()[:1])
+                self.resolve_extra(oi, t.strip())
 
     def resolve_extra(self, oi, text):
+        if text and len(text) > 1 and not re.fullmatch("[A-Za-z]+", text):
+            self.status.setText("请输入单个字或一个英文单词")
+            return
         if self._boxes_locked_hint() or (text and self._text_locked_hint()):
             return
         if not (0 <= oi < len(self.orphans)):

@@ -55,4 +55,37 @@ grouped = [dict(chars[0], t="abc", en=True)]
 letters, extra = bl.split_letters(grouped, [], 0, 3)
 assert not extra and [c["t"] for c in letters] == list("abc")
 assert bl.build_text(letters)[0] == "abc"
+w.set_page_lock("boxes", False)
+menu = w.char_menu(1)
+edit = next(a.menu() for a in menu.actions() if a.text() == "改框")
+next(a for a in edit.actions() if "整词一框" in a.text()).trigger()
+assert [c["t"] for c in w.chars] == ["abc", "甲", "乙"]
+assert [w.char_at_pos(i) for i in range(5)] == [0, 0, 0, 1, 2]
+assert w.text.toPlainText() == "abc甲乙" and w.text.isReadOnly()
+assert w.chars[0]["x1"] == 130 and w.chars[1]["x0"] == 150
+assert len(review.load(w._box_path(pid), pipeline.page_image_path(pid))["boxes"]) == 3
+assert db.load_page(pid)["chars"][0]["t"] == "abc"
+w.undo()
+assert len(w.chars) == 5
+w.redo()
+w.pair_in_order()
+assert len(w.chars) == 3
+w.set_page_lock("text", False)
+w.text.setPlainText("abcd丙乙")
+w.apply_text_edit()
+assert [c["t"] for c in w.chars] == ["abcd", "丙", "乙"]
+w.set_page_lock("boxes", True)
+w.text.setPlainText("ab丙乙")
+w.apply_text_edit()
+assert w.cur_positions == [0, 2, 3] and w.chars[0]["t"] == "ab"
+w.text.setPlainText("ab丙乙丁")
+w.apply_text_edit()
+assert w.text.toPlainText() == "ab丙乙"
+merged, spare = bl.merge_word(chars, [], 1, 1)
+assert not spare and [c["x0"] for c in merged] == [10, 150, 210]
+assert merged[0]["t"] == "abc"
+from foxy.textbuild import edit_units
+assert edit_units([], "甲cat dog\n乙")[0] == ["甲", "cat", " ", "dog", "乙"]
+assert edit_units(chars, "abc甲丁")[0] == list("abc甲丁")
+assert bl.word_span([dict(c, line=i) for i, c in enumerate(chars)], 0) is None
 print("ALL PASS")
