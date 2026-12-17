@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal, QThread, QSize
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal, QThread, QSize
 from PySide6.QtGui import QCursor, QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
@@ -336,6 +336,7 @@ class MainWindow(QMainWindow):
         act_del = QAction("删掉这个字（框和文字一起）", self)
         self.act_del = act_del
         act_del.setShortcut("Del")
+        act_del.setAutoRepeat(False)
         # 只在图片区生效：焦点在右边文本框时，Del 应该老实删字，不能偷偷删框
         act_del.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         act_del.triggered.connect(self.del_key)
@@ -780,8 +781,8 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         self.box_source = QLabel()
         controls.addWidget(self.box_source, 1)
-        self.pair_btn = QPushButton("按顺序配字")
-        self.pair_btn.setToolTip("逐行从左到右配对，跳过标点和手动删框的字。保留正文和框的位置。")
+        self.pair_btn = QPushButton("按位置重新编号")
+        self.pair_btn.setToolTip("按当前坐标从上到下分行，行内从左到右编号。手动补框、紫框都参与，删过框的字重新配对。保留文字和框的位置。")
         self.pair_btn.clicked.connect(self.pair_in_order)
         controls.addWidget(self.pair_btn)
         self.confirm_boxes = QPushButton("确认字框")
@@ -1265,7 +1266,7 @@ class MainWindow(QMainWindow):
     def on_image_char(self, idx: int) -> None:
         if 0 <= idx < len(self.cur_positions):
             self.text.highlight(self.cur_positions[idx], 1)
-            self.text.setFocus()
+            self.image.setFocus(Qt.MouseFocusReason)
 
     def next_issue(self, step: int = 1) -> None:
         """在待处理的字之间跳：F3 下一个，Shift+F3 上一个。"""
@@ -1819,6 +1820,8 @@ class MainWindow(QMainWindow):
                 continue
             t = (c.get("t") or "").strip()
             if not t:
+                if c.get("st") == "notxt":
+                    boxes += 1
                 continue
             # 一个字块算 1 个字：英文整词也只算 1，才能和框数对齐比较
             chars += 1
@@ -1909,9 +1912,12 @@ class MainWindow(QMainWindow):
             idx = self.current_idx()
         if not (0 <= idx < len(self.chars)):
             return
-        self._snapshot()
         c = self.chars[idx]
+        if c.get("st") == "nobox":
+            return
+        self._snapshot()
         c["orig"] = c.get("orig") or c.get("t", "")
+        c["before_drop"] = c.get("st", "ok")
         c["st"] = "nobox"
         c["x1"] = c["x0"]
         c["y1"] = c["y0"]
@@ -2812,15 +2818,14 @@ class MainWindow(QMainWindow):
             # 绑定关：框只是图片上的标注，不往正文里塞字
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
             idx = len(self.chars)
-            line = len({c.get("line", 0) for c in self.chars})
             for i, c in enumerate(self.chars):
                 if c.get("st") == "figure":
                     continue
-                if c["y0"] - 20 <= cy <= c["y1"] + 20:
-                    line = c.get("line", 0)
-                    if cx < (c["x0"] + c["x1"]) / 2:
-                        idx = i
-                        break
+                if c["y0"] - 20 <= cy <= c["y1"] + 20 and cx < (c["x0"] + c["x1"]) / 2:
+                    idx = i
+                    break
+            # 纯框沿用相邻字符的文本行，不能因在行尾补框多出一个换行。
+            line = self.chars[min(idx, len(self.chars)-1)].get("line", 0) if self.chars else 0
             ch = {"t": "", "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                   "line": line, "st": "notxt"}
             self.chars.insert(idx, ch)
@@ -3327,7 +3332,7 @@ class MainWindow(QMainWindow):
         if checked:
             label += " · 已纳入训练"
         self.box_source.setText(label)
-        self.pair_btn.setVisible(self.cur_page["engine"] == "YOLO")
+        self.pair_btn.setVisible(bool(self.chars or self.orphans))
         self.pair_btn.setEnabled(not checked and not self.cur_page["boxes_locked"])
         self.box_source.setToolTip("绿色已配字，橙色待识别，紫色为多余框。点击紫框可直接补字或删除。")
 
@@ -3336,29 +3341,49 @@ class MainWindow(QMainWindow):
             return
         if self.dirty:
             self.save_now()
-        boxes = box_layout.boxes_of(self.chars, self.orphans)
-        if not boxes:
-            self.status.setText("当前页没有可配对的框")
+        try:
+            chars, spare = box_layout.renumber(self.chars, self.orphans)
+        except ValueError as exc:
+            self.status.setText(str(exc))
             return
-        chars, spare = box_layout.place(self.chars, self.orphans, boxes)
         self._snapshot()
         self.chars, self.orphans = chars, spare
+        self.image.locked = None
         self.image.refresh_extras(spare)
         self.refresh_view()
         self.save_now()
-        self.status.setText("已按阅读顺序配字，正文和框的位置保留。Ctrl+Z 可撤销。")
+        n = len(box_layout.boxes_of(chars, spare))
+        extra = sum(bool(o.get("yolo_extra")) for o in spare)
+        missing = sum(bool(c.get("yolo_missing")) for c in chars)
+        self.status.setText(f"已按位置编号 {n} 个框，配字 {n-extra}，多余 {extra}，缺框 {missing}。Ctrl+Z 可撤销。")
 
     def extra_menu(self, oi):
         if not self.cur_page or self._boxes_locked_hint():
             return
-        menu = QMenu(self)
+        class ExtraMenu(QMenu):
+            def event(self, event):
+                if event.type() == QEvent.ShortcutOverride and event.key() == Qt.Key_Delete:
+                    event.accept()
+                    return True
+                return super().event(event)
+
+            def keyPressEvent(self, event):
+                if event.key() == Qt.Key_Delete and not event.modifiers():
+                    self.deleted = True
+                    self.close()
+                else:
+                    super().keyPressEvent(event)
+
+        menu = ExtraMenu(self)
+        menu.deleted = False
         add = menu.addAction("补一个字…")
         pending = menu.addAction("△ 待识别")
         for act in (add, pending):
             act.setEnabled(not self.cur_page["text_locked"])
-        delete = menu.addAction("删除这个多余框")
+        delete = menu.addAction("删除这个多余框\tDel")
         choice = menu.exec(QCursor.pos())
-        if choice is delete:
+        menu.deleteLater()
+        if choice is delete or menu.deleted:
             self.resolve_extra(oi, "")
         elif choice is pending:
             self.resolve_extra(oi, "△")
@@ -3764,7 +3789,7 @@ class MainWindow(QMainWindow):
                 self.chars.pop(i)
                 db.add_edit(self.cur_page["id"], i, "del_char", c["t"], "")
             else:
-                c.update(st="nobox", x1=c["x0"], y1=c["y0"])
+                c.update(before_drop=c.get("st", "ok"), st="nobox", x1=c["x0"], y1=c["y0"])
                 db.add_edit(self.cur_page["id"], i, "drop_box", "", "")
         self.refresh_view()
         self.image.multi.clear()

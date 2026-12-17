@@ -131,6 +131,7 @@ class ImageView(QGraphicsView):
         self.rects = []
         self.multi.clear()
         self._chars = [dict(c) for c in chars]
+        number = 0
         for i, c in enumerate(chars):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
             r.setData(0, i)
@@ -139,6 +140,9 @@ class ImageView(QGraphicsView):
                 status = "nobox"
             elif "yolo_score" in c and status == "fixed":
                 status = "ok"
+            if not c.get("punct") and status not in ("nobox", "figure", "deleted"):
+                number += 1
+                r.setData(5, number)
             r.setData(1, status)
             r.setData(2, bool(c.get("punct")))
             r.setData(3, bool(c.get("en")))
@@ -245,6 +249,8 @@ class ImageView(QGraphicsView):
             self.scale(0.98, 0.98)
             self.centerOn(self._pic_rect.center())
     def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
         if ev.button() == Qt.MiddleButton:
             # 中键平移：像 CAD 一样，不会误选到框
             self._pan = (ev.position(), self.horizontalScrollBar().value(),
@@ -327,7 +333,8 @@ class ImageView(QGraphicsView):
             f = painter.font()
             f.setPixelSize(max(11, int(20 / max(0.05, self.transform().m11()))))
             painter.setFont(f)
-            tag = txt[:6]
+            number = self.rects[self.current].data(5)
+            tag = f"#{number} {txt[:6]}" if number else txt[:6]
             w = len(tag) * f.pixelSize() + 10
             h = f.pixelSize() + 8
             gap = max(6, int(10 / max(0.05, self.transform().m11())))

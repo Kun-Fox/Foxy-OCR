@@ -97,12 +97,12 @@ def group_lines(boxes):
     if not boxes:
         return rows
     height = median(b[3]-b[1] for b in boxes)
-    for b in sorted(boxes, key=lambda b: b[1]+b[3]):
+    for b in sorted(boxes, key=lambda b: (b[1]+b[3], b[0], b[1], b[2])):
         if not rows or b[1]+b[3] - median(r[1]+r[3] for r in rows[-1]) > 1.35*height:
             rows.append([])
         rows[-1].append(b)
     for row in rows:
-        row.sort(key=lambda b: b[0]+b[2])
+        row.sort(key=lambda b: (b[0]+b[2], b[0], b[1], b[3]))
     return rows
 
 

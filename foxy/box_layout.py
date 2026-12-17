@@ -5,6 +5,7 @@ from itertools import zip_longest
 
 from .chardet import group_lines
 from .layout import PUNCT_SET
+from .textbuild import build_text
 
 COORDS = ("x0", "y0", "x1", "y1")
 
@@ -33,6 +34,24 @@ def same_geometry(left, right):
 def _align(indices, rows):
     """从左到右、从上到下逐字配对。只在末尾保留差额。"""
     return zip_longest(indices, (box for row in rows for box in row))
+
+
+def renumber(chars, orphans):
+    """只在用户明确请求时按实有框重编。框的来源、原序号与删框历史均不占字位。"""
+    boxes = boxes_of(chars, orphans)
+    if not boxes:
+        raise ValueError("当前页没有可配对的框")
+    targets = []
+    for old in chars:
+        c = dict(old)
+        if not c.get("t") and c.get("st") in ("notxt", "nobox"):
+            continue  # 手工补的纯坐标已经收集到了 boxes 中
+        if c.get("st") == "nobox" and eligible(c):
+            c["st"] = c.pop("before_drop", "unknown" if c["t"] == "△" else "ok")
+        targets.append(c)
+    if build_text(targets)[0] != build_text(chars)[0]:
+        raise ValueError("空框独占一行，移除会影响正文换行，已取消重新编号。")
+    return place(targets, orphans, boxes)
 
 
 def place(chars, orphans, boxes):

@@ -11,7 +11,7 @@ TESTS = [
     "test_text_edit_boxes.py", "test_drag.py", "test_pan.py",
     "test_cache.py",
     "test_menu_groups.py",
-    "test_del_focus.py",
+    "test_del_focus.py", "test_renumber.py",
     "test_similar.py",
     "test_issues.py",
     "test_azfit.py",
