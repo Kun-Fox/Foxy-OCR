@@ -1,6 +1,27 @@
 """Foxy-OCR 入口。"""
+import os
 import sys
 from pathlib import Path
+
+
+def use_installed_data() -> None:
+    """源码启动时显式复用已安装版的数据。必须在导入配置模块之前执行。"""
+    install = Path(__file__).resolve().parent / "dist" / "FoxyOCR"
+    data = install / "data"
+    if not (data / "foxy.db").is_file():
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        app = QApplication.instance() or QApplication(sys.argv)
+        QMessageBox.critical(None, "无法打开日记库", f"未找到 {data / 'foxy.db'}，已取消启动，未创建空库。")
+        sys.exit(1)
+    os.environ["FOXY_DATA"] = str(data)
+    os.environ["FOXY_KEYS"] = str(install / "ocr_keys.json")
+    os.chdir(install)
+
+
+if __name__ == "__main__" and not getattr(sys, "frozen", False) and "--installed-data" in sys.argv:
+    sys.argv.remove("--installed-data")
+    use_installed_data()
+
 
 from foxy.ui.main_window import MainWindow
 from PySide6.QtGui import QIcon

@@ -166,6 +166,10 @@ OCR 走 OpenAI 兼容接口（默认阿里云百炼的 `qwen3.5-ocr`）。在下
 python main.py
 ```
 
+## 本机源码启动
+
+如果本机已有正式安装目录，可以用安装了项目依赖的 Python 环境执行 `pythonw.exe main.py --installed-data`。仍打开同一个校对界面，复用 `dist/FoxyOCR/data` 和安装目录的密钥。未找到正式数据库时程序会退出。仅在可信本地代码上使用此模式。普通 `python main.py` 保持原有开发数据目录。
+
 ## 打包成 exe
 
 ```powershell
