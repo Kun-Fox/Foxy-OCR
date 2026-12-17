@@ -1832,7 +1832,7 @@ class MainWindow(QMainWindow):
                 if c.get("st") == "notxt":
                     boxes += 1
                 continue
-            # 一个字块算 1 个字：英文整词也只算 1，才能和框数对齐比较
+            # 按实际字表记录统计，按字母拆框后每个字母各计一次
             chars += 1
             # 没有框的字（nobox）也算进「字」，这样框字不齐时能看出来
             if c.get("st") != "nobox" and c.get("x1", 0) - c.get("x0", 0) > 1:
@@ -2608,10 +2608,12 @@ class MainWindow(QMainWindow):
             text_menu.addAction("与后一个字交换", lambda: self.swap_chars(idx, idx + 1))
             text_menu.addAction("与前一个字交换", lambda: self.swap_chars(idx, idx - 1))
             en = bool(self.chars[idx].get("en"))
-            text_menu.addAction(("取消英文框" if en else "设为英文单词"),
+            text_menu.addAction(("取消跨行连写" if en else "标为跨行连写"),
                                 lambda: self.toggle_en(idx))
 
             box_menu = m.addMenu("改框")
+            split = box_menu.addAction("按字母拆框…", lambda: self.split_letter_box(idx))
+            split.setEnabled(not self.image.boxes_locked)
             text_menu.addAction("并入前一个字（删除当前字）", lambda: self.merge_left(idx))
             box_menu.addAction("删除此框（文字保留）", lambda: self.drop_box_keep_text(idx))
             text_menu.addAction("转换为图表区域", lambda: self.mark_as_figure(idx))
@@ -3358,6 +3360,39 @@ class MainWindow(QMainWindow):
         self.pair_btn.setEnabled(not checked and not self.cur_page["boxes_locked"])
         self.box_source.setToolTip("绿色已配字，橙色待识别，紫色为多余框。点击紫框可直接补字或删除。")
 
+    def split_letter_box(self, idx):
+        if not self.cur_page or self._boxes_locked_hint() or not 0 <= idx < len(self.chars):
+            return
+        if self.dirty:
+            selected = self.chars[idx]
+            self.save_now()
+            if idx >= len(self.chars) or self.chars[idx] != selected:
+                self.status.setText("字框已更新，请重新选择要拆分的框")
+                return
+        c = self.chars[idx]
+        word = c["t"]
+        if not re.fullmatch(r"[a-zA-Z]{2,}", word):
+            nearby = "".join(a["t"] for a in self.chars[max(0,idx-10):idx+11])
+            words = re.findall(r"[a-zA-Z]{2,}", nearby)
+            word = words[0] if words else ""
+        count, ok = QInputDialog.getInt(self, "按字母拆框",
+            "字母数量（拆分后按位置重新编号，正文不变）", len(word) or 2, 2, 64)
+        if not ok:
+            return
+        path = pipeline.page_image_path(self.cur_page["id"])
+        gray = None
+        try:
+            if path.is_file():
+                gray = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        except (OSError, cv2.error):
+            pass  # 没有可用图像时按宽度等分
+        try:
+            chars, spare = box_layout.split_letters(self.chars, self.orphans, idx, count, gray)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self._apply_numbering(chars, spare)
+
     def pair_in_order(self):
         if not self.cur_page or self._boxes_locked_hint():
             return
@@ -3368,6 +3403,9 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        self._apply_numbering(chars, spare)
+
+    def _apply_numbering(self, chars, spare):
         self._snapshot()
         self.chars, self.orphans = chars, spare
         self.image.locked = None

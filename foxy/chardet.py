@@ -91,19 +91,40 @@ def char_boxes(image_path, model_path, conf=0.35, timeout=180):
 
 
 def group_lines(boxes):
-    """按典型字高分行，避免小字被单独分成一行。"""
+    """从左向右追踪局部行高和倾斜度。纸面弯曲时不以全行中点作为分界。"""
     from statistics import median
-    rows = []
     if not boxes:
-        return rows
-    height = median(b[3]-b[1] for b in boxes)
-    for b in sorted(boxes, key=lambda b: (b[1]+b[3], b[0], b[1], b[2])):
-        if not rows or b[1]+b[3] - median(r[1]+r[3] for r in rows[-1]) > 1.35*height:
+        return []
+
+    def x(b):
+        return (b[0]+b[2])/2
+
+    def y(b):
+        return (b[1]+b[3])/2
+
+    height = max(1, median(b[3]-b[1] for b in boxes))
+    rows, guides = [], []
+    for b in sorted(boxes, key=lambda a: (x(a), y(a), a[0], a[1])):
+        candidates = []
+        for i, (last_x, slope, intercept) in enumerate(guides):
+            gap = x(b)-last_x
+            error = abs(y(b) - (slope*x(b) + intercept))
+            # 距离很远的短行即使高度相近，也不应优先吸附下一行的末字。
+            if error <= height * .69:
+                candidates.append((error + gap * .045, i))
+        if candidates:
+            idx = min(candidates)[1]
+        else:
+            idx = len(rows)
             rows.append([])
-        rows[-1].append(b)
-    for row in rows:
-        row.sort(key=lambda b: (b[0]+b[2], b[0], b[1], b[3]))
-    return rows
+            guides.append(None)
+        rows[idx].append(b)
+        recent = rows[idx][-6:]
+        slopes = [(y(a)-y(z))/(x(a)-x(z)) for j, a in enumerate(recent)
+                  for z in recent[:j] if x(a)-x(z) > height*1.2]
+        slope = max(-.15, min(.15, median(slopes))) if slopes else 0
+        guides[idx] = x(b), slope, median(y(a)-slope*x(a) for a in recent[-4:])
+    return sorted(rows, key=lambda row: median(map(y, row)))
 
 
 if __name__ == "__main__":
