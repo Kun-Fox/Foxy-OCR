@@ -244,7 +244,7 @@ def backup_db(tag: str = "auto", keep: int = 30) -> str:
     """把当前库整份备份到 data/backups/。手工调框很贵，任何可能改框的操作前都先存一份。"""
     from .config import BACKUP_DIR
 
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 10**9:09d}"
     name = f"foxy-{stamp}-{tag}.db" if tag else f"foxy-{stamp}.db"
     target = BACKUP_DIR / name
     src = conn()

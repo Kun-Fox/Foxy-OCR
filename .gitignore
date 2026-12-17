@@ -11,3 +11,33 @@ build/
 *.log
 
 _build_out/
+
+# 本地数据、救援副本和训练产物。已被 Git 跟踪的历史文件需单独处理。
+_rescue/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.pt
+runs/
+box_review/
+
+# 私人文稿、扫描件、测试原图及本地救援脚本
+tools/fixtures/
+tools/_fix_ji.py
+tools/_insert_ji.py
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.heic
+*.tif
+*.tiff
+*.pdf
+*.docx
+*.zip
+*.bundle
+*.json
+!assets/*.png
+
+!FoxyOCR.spec

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Foxy-OCR"
-VERSION = "0.1.0"
+VERSION = "0.10.0"
 
 # 打包后 __file__ 在 _internal/foxy/ 里，数据要落在 exe 旁边，不方便就落用户目录
 if getattr(sys, "frozen", False):

@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from foxy import db, pipeline  # noqa: E402
+from offline_fixture import use_offline_ocr
+use_offline_ocr()
 from foxy.ui.main_window import MainWindow  # noqa: E402
 
 SRC = str(Path(__file__).resolve().parent / "fixtures" / "page1.png")

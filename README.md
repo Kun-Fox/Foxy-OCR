@@ -4,14 +4,16 @@
 
 为的是把十几本手写日记（约 40 万字）变成能检索、能出书的电子稿——纯靠 OCR 做不到 100%，所以把「人确认」这一步做成最短路径。
 
-![界面](docs/screenshot.png)
+没有单独标日期的续页按同一本书上一条日期归组，原日期字段保留为空。
+
+新版在原窗口提供「校框」入口。见[校框与模型训练](docs/字框校对与训练.md)。测试脚本在临时目录生成样图，无需日记数据或云端密钥。
 
 ## 界面
 
 ```
 ┌ 菜单：文件 / 编辑 / 页面 / 字库 / 视图 / 帮助 ────────────────────────────┐
 │ 新建 导入 ｜ 上一页 下一页 返回 ｜ 完成校对 保存 ｜ 无法确认 删框 错字保留 │
-│ ｜ 显示框 编辑截取 重跑框 ｜ 更多▾                                        │
+│ ｜ 显示框 编辑截取 校框 重跑框 ｜ 更多▾                                        │
 ├──────────────┬──────────────────────┬──────────────────┬───────────┤
 │ 筛选框        │ 页面图               │ 识别文本（可编辑）│ 检查器    │
 │ 2023 年·高三下│ 框可点、可拖、可缩放  │ 点字高亮、直接改   │ 待办/图表 │
@@ -168,16 +170,16 @@ python main.py
 
 ```powershell
 pip install pyinstaller
-pyinstaller --noconfirm --windowed --name FoxyOCR --icon assets\foxy.ico `
-  --add-data "foxy;foxy" --add-data "assets;assets" main.py
+python -m PyInstaller --distpath _build_out/dist --workpath _build_out/work FoxyOCR.spec
 ```
 
-产物在 `dist/FoxyOCR/`。把 `ocr_keys.json` 放在 `FoxyOCR.exe` 旁边即可。数据默认写在 exe 同级的 `data/`（打包成 exe 后 `sys.frozen` 为真，数据目录跟着 exe 走，不会跑进 `_internal`）。
+产物在 `_build_out/dist/FoxyOCR/`。升级前先关闭软件、备份正式数据，只替换 `FoxyOCR.exe` 与 `_internal/`。请保留原 `data/`。把 `ocr_keys.json` 放在 `FoxyOCR.exe` 旁边即可。数据默认写在 exe 同级的 `data/`（打包成 exe 后 `sys.frozen` 为真，数据目录跟着 exe 走，不会跑进 `_internal`）。
 
 ## 快捷键
 
 | 键 | 作用 |
 | --- | --- |
+| `Ctrl+Shift+B` | 打开校框窗口 |
 | `Ctrl+Enter` | 完成本页校对（默认确认完自动翻到下一张未确认的，可在「页面」菜单关掉） |
 | `Ctrl+S` | 保存 |
 | `Ctrl+U` | 标为无法确认（存图 + 占位 △） |

@@ -6,9 +6,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = Path(os.environ.get("FOXY_SRC_DATA", ROOT / "dist" / "FoxyOCR" / "data"))
+SRC = os.environ.get("FOXY_SRC_DATA")
 tmp = Path(tempfile.mkdtemp(prefix="foxy_exp_"))
-shutil.copytree(SRC, tmp / "data")
+if SRC:
+    shutil.copytree(SRC, tmp / "data")
 os.environ["FOXY_DATA"] = str(tmp / "data")
 sys.path.insert(0, str(ROOT))
 
@@ -25,6 +26,13 @@ def check(name, cond, extra=""):
     ok = ok and bool(cond)
 
 
+if not SRC:
+    bid = db.add_book("合成测试")
+    for n in range(1, 11):
+        pid = db.add_page(bid, n, "synthetic")
+        chars = [dict(t=t, line=j, x0=50+i*40, x1=89+i*40, y0=80*j, y1=80*j+50, st="ok")
+                 for j in range(4) for i,t in enumerate("公园里的小树发出了新芽。")]
+        db.save_page(pid, chars=chars, date=f"2023-03-{n:02d}")
 book = db.books()[0]
 pages = db.pages_of(book["id"])
 check("十页在", len(pages) == 10, f"实际 {len(pages)}")

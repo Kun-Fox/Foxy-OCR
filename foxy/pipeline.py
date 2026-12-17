@@ -201,6 +201,8 @@ def redo_ocr(pid: str, progress=None, layout_only: bool = False,
     page = db.load_page(pid)
     if not page:
         return
+    if page["boxes_locked"] or page["text_locked"]:
+        raise RuntimeError("文字或字框已锁定，已停止重跑")
     # 页面缓存必须跟原始照片一致：换过图的页面如果沿用旧缓存，框会按旧图的位置画
     cache = page_image_path(pid)
     src = Path(page["image_path"] or "")
@@ -329,6 +331,8 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
     page = db.load_page(pid)
     if not page:
         return
+    if page["boxes_locked"]:
+        raise RuntimeError("字框已锁定，已停止重排")
     cache = page_image_path(pid)
     if not Path(cache).exists():
         src = page.get("image_path") or ""
@@ -379,8 +383,18 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
                                  ref_boxes=boxes)
     # split_page 可能因为行内字数和框数对不上而挪字，这里再兜一次：
     got = "".join(c["t"] for ln in page_new["lines"] for c in ln["chars"])
-    if got != "".join(line_texts):
-        return          # 宁可不动，也绝不改字
+    if got != "".join(c["t"] for c in chars):
+        raise RuntimeError("重排后的文字不一致，未保存")
+    proposed = [(li, c) for li, ln in enumerate(page_new["lines"]) for c in ln["chars"]]
+    if len(proposed) != len(chars):
+        raise RuntimeError("字块数不一致，未保存")
+    line_ids = list(dict.fromkeys(c.get("line", 0) for c in chars))
+    for old, (li, new) in zip(chars, proposed):
+        if li >= len(line_ids) or old.get("line", 0) != line_ids[li] or old["t"] != new["t"]:
+            raise RuntimeError("原分行或字块发生变化，未保存")
+        if old.get("st") not in {"nobox", "figure"} and not old.get("punct"):
+            ln = page_new["lines"][li]
+            old.update(x0=new["x0"], x1=new["x1"], y0=new.get("y0", ln["y0"]), y1=new.get("y1", ln["y1"]))
     hs = sorted(c["y1"] - c["y0"] for c in
                 (c for ln in page_new["lines"] for c in ln["chars"])
                 if c.get("x1", 0) > c.get("x0", 0))
@@ -388,7 +402,8 @@ def relayout(pid: str, text_lines: list[str] | None = None) -> None:
         want = (img.shape[0] / paper_lines)
         if hs[len(hs) // 2] > want * 1.8:
             raise RuntimeError("重排出来的框比行高还高一截，这一页先别重排，改用「重跑 OCR」。")
-    save_layout(pid, page_new, engine="relayout", date=page.get("date") or "")
+    lines = [{k:v for k,v in ln.items() if k in {"x0","x1","y0","y1"}} for ln in page_new["lines"]]
+    db.save_page(pid, chars=chars, lines=lines, engine="relayout")
 
 
 def rotate_page(pid: str, deg: float) -> None:
@@ -399,6 +414,8 @@ def rotate_page(pid: str, deg: float) -> None:
     page = db.load_page(pid)
     if not page or abs(deg) < 1e-6:
         return
+    if page["boxes_locked"]:
+        raise RuntimeError("字框已锁定，不能旋转原图")
     path = page_image_path(pid)
     img = layout.imread_color(str(path))
     h, w = img.shape[:2]

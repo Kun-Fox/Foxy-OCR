@@ -13,6 +13,8 @@ sys.path.insert(0, ".")
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from foxy import db, pipeline  # noqa: E402
+from offline_fixture import use_offline_ocr
+use_offline_ocr()
 
 app = QApplication([])
 bid = db.add_book("测试本", 0, 2023, "测试")

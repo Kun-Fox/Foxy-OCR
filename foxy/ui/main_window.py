@@ -8,7 +8,6 @@ import time
 import re
 
 import cv2
-import re
 
 import numpy as np
 from pathlib import Path
@@ -89,7 +88,8 @@ class ImportWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Foxy-OCR — 日记校对")
+        from ..config import VERSION
+        self.setWindowTitle(f"Foxy-OCR {VERSION} — 日记校对")
         self.setAcceptDrops(True)
         # 高分屏上 1280 逻辑像素会超出屏幕，按可用区域收一下
         from PySide6.QtWidgets import QApplication
@@ -109,8 +109,8 @@ class MainWindow(QMainWindow):
         self.box_bound = db.get_setting("box_char_bound", "1") == "1"
         self.edit_mode = False
         self.history: list[tuple[str, int]] = []
-        self._undo: list[tuple[str, list[dict]]] = []
-        self._redo: list[tuple[str, list[dict]]] = []
+        self._undo: list[tuple[str, list[dict], list[dict]]] = []
+        self._redo: list[tuple[str, list[dict], list[dict]]] = []
         # 每次启动先留一份库：手工调框很贵，出事了还能退回去
         try:
             db.backup_db("start")
@@ -141,6 +141,8 @@ class MainWindow(QMainWindow):
         self._pend_timer.timeout.connect(self.refresh_pending)
         self.reload_tree()
         self._restore_last_page()
+        if self.cur_page:
+            self.sync_tree(self.cur_page["id"])
         QTimer.singleShot(0, self.check_missing_cache)
 
     def open_data_dir(self) -> None:
@@ -227,14 +229,20 @@ class MainWindow(QMainWindow):
             self.load_page(self.cur_page["id"])
 
     def closeEvent(self, ev):
+        if getattr(self, "_training", None) is not None:
+            QMessageBox.information(self, "字框训练中", "请等训练结束，或通过「页面 → 导出已确认字框 / 训练 YOLO」停止训练后退出。")
+            ev.ignore()
+            return
         try:
             if self.dirty:
                 self.save_now()
             if self.cur_page:
                 db.set_setting("last_page", self.cur_page["id"])
             db.set_setting("geometry", bytes(self.saveGeometry()).hex())
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:
+            ev.ignore()
+            QMessageBox.critical(self, "保存失败，已取消关闭", str(exc))
+            return
         super().closeEvent(ev)
 
     # ---------------- 拖放导入 ----------------
@@ -288,8 +296,9 @@ class MainWindow(QMainWindow):
         act_repair = QAction("修复缺失的页面图…", self)
         act_repair.setToolTip("缓存图被清掉时，从原始照片重新渲染（字框和文字都不动）")
         act_repair.triggered.connect(self.repair_cache)
-        act_charmodel = QAction("用字框模型重排…", self)
-        act_charmodel.setToolTip("选一个自己训练的 YOLO 字框模型，用它重排本页字框（文字不动）")
+        act_charmodel = QAction("校框…", self)
+        act_charmodel.setShortcut("Ctrl+Shift+B")
+        act_charmodel.setToolTip("打开本页草稿或用本地模型检测字框，校框不改变正文")
         act_charmodel.triggered.connect(self.pick_char_model)
         self.act_store_page = QAction("整页入库（全部字）", self)
         self.act_store_page.setToolTip("把这一页所有改好的字切图存进字库（同字只存一次）")
@@ -564,6 +573,8 @@ class MainWindow(QMainWindow):
         m_page.addAction(act_rebox)
         m_page.addAction(act_redo_book)
         m_page.addAction(act_charmodel)
+        m_page.addAction("选择字框模型…", self.choose_box_model)
+        m_page.addAction("导出已确认字框 / 训练 YOLO…", self.train_boxes)
         m_page.addAction(act_repair)
         m_page.addAction(act_strip)
         act_bind = QAction("框字绑定（删框同时删字、加框补占位）", self)
@@ -680,6 +691,7 @@ class MainWindow(QMainWindow):
         tb.addAction(act_boxes)
         tb.addAction(self.act_multi)
         tb.addSeparator()
+        tb.addAction(act_charmodel)
         tb.addAction(act_rebox)
         tb.addSeparator()
 
@@ -915,7 +927,7 @@ class MainWindow(QMainWindow):
             self._filter_timer.timeout.connect(self.reload_tree)
         self._filter_timer.start(280)
 
-    def _filter_hit(self, p) -> bool:
+    def _filter_hit(self, p, display_date=None) -> bool:
         if self.only_pending and p["status"] == "done":
             return False
         q = (self.tree_filter.text() or "").strip()
@@ -923,8 +935,8 @@ class MainWindow(QMainWindow):
             return True
         norm = lambda t: t.replace("-", "").replace(".", "").replace("/", "")  # noqa: E731
         qq = norm(q).lower()
-        hay = [str(p["page_no"]), norm(p["date"] or ""), (p["note"] or "").lower(),
-               norm(p["date"] or "")[-4:]]
+        date = norm(display_date or p["date"] or "")
+        hay = [str(p["page_no"]), date, (p["note"] or "").lower(), date[-4:]]
         return any(qq in h.lower() for h in hay)
 
     def toggle_only_pending(self, on: bool) -> None:
@@ -952,16 +964,17 @@ class MainWindow(QMainWindow):
             return it
 
         for b in db.books():
-            pages = [p for p in db.pages_of(b["id"]) if self._filter_hit(p)]
-            if not pages:
-                continue
-            # 年按「这一页的日期」归，不按本子归：一本很可能跨年
-            #（比如 2022-09 到 2023-02 的一本），按页归年才能两边都检索到。
-            base_year = str(b["year"] or (pages[0]["date"][:4] if pages[0]["date"] else ""))
+            # 在过滤前按本内页码归组，续页跟随前一日期，不写回元数据。
+            pages = db.pages_of(b["id"])
+            base_year = str(b["year"] or next((p["date"][:4] for p in pages if p["date"]), ""))
             term = b["term"] or "未分学期"
-            # 页按日期分月/日；没有日期的进「未标日期」
-            for p in sorted(pages, key=lambda x: (x["date"] or "9999", x["page_no"])):
-                d = p["date"] or ""
+            dated = []
+            d = ""
+            for p in pages:
+                d = (p["date"] or "").strip() or d
+                if self._filter_hit(p, d):
+                    dated.append((d, p))
+            for d, p in sorted(dated, key=lambda pair: (pair[0] or "9999", pair[1]["page_no"])):
                 ykey = str((d[:4] if len(d) >= 4 else "") or base_year or "年份未知")
                 yi = years.get(ykey)
                 if yi is None:
@@ -984,15 +997,18 @@ class MainWindow(QMainWindow):
                         days[(ykey, term, dk)] = di
                     parent = di
                 else:
-                    parent = node(ti, "未标日期", ("undated", term)) if ("undated", term) not in terms else terms[("undated", term)]
-                    if ("undated", term) not in terms:
-                        terms[("undated", term)] = parent
+                    key = (ykey, term, "")
+                    if key not in months:
+                        months[key] = node(ti, "未标日期", ("undated", term))
+                    parent = months[key]
                 mark = {"done": "✓ ", "special": "★ "}.get(p["status"], "")
                 if p["star"]:
                     mark = "★ " + mark.replace("★ ", "")
                 label = f"{mark}第 {p['page_no']} 页"
                 ch = QTreeWidgetItem([label])
                 ch.setData(0, Qt.UserRole, ("page", p["id"]))
+                if d and not p["date"]:
+                    ch.setToolTip(0, f"续页，按上一条日期 {d} 显示。本页未单独标注日期。")
                 icon = self._page_icon(p["id"], p["status"])
                 if icon is not None:
                     ch.setIcon(0, icon)
@@ -1120,42 +1136,42 @@ class MainWindow(QMainWindow):
         """改动前记一份，Ctrl+Z 用。只留最近 40 步。"""
         if not self.cur_page:
             return
-        self._undo.append((self.cur_page["id"], [dict(c) for c in self.chars]))
+        self._undo.append(self._page_state())
         if len(self._undo) > 40:
             self._undo.pop(0)
         self._redo.clear()
 
-    def undo(self) -> None:
-        if not self._undo:
-            self.status.setText("没有可以撤销的操作")
+    def _page_state(self):
+        return self.cur_page["id"], [dict(c) for c in self.chars], [dict(o) for o in self.orphans]
+
+    def _restore_edit(self, src, dst, label):
+        if not src:
+            self.status.setText(f"没有可以{label}的操作")
             return
-        pid, chars = self._undo.pop()
+        pid, chars, orphans = src[-1]
         if not self.cur_page or self.cur_page["id"] != pid:
-            page = db.load_page(pid)
-            if not page:
+            if self.dirty:
+                self.save_now()
+            if not db.page(pid):
+                src.pop()
                 return
             self.load_page(pid)
-        self._redo.append((pid, [dict(c) for c in self.chars]))
-        self.chars = [dict(c) for c in chars]
-        db.save_page(pid, chars=self.chars, orphans=self.orphans)
-        self.refresh_view()
-        self.status.setText("已撤销一步")
+        if self._boxes_locked_hint():
+            return
+        if self.cur_page["text_locked"] and build_text(chars)[0] != build_text(self.chars)[0]:
+            self._text_locked_hint()
+            return
+        db.save_page(pid, chars=chars, orphans=orphans)
+        dst.append(self._page_state())
+        src.pop()
+        self.load_page(pid)
+        self.status.setText(f"已{label}一步")
+
+    def undo(self) -> None:
+        self._restore_edit(self._undo, self._redo, "撤销")
 
     def redo(self) -> None:
-        if not self._redo:
-            self.status.setText("没有可以重做的操作")
-            return
-        pid, chars = self._redo.pop()
-        if not self.cur_page or self.cur_page["id"] != pid:
-            page = db.load_page(pid)
-            if not page:
-                return
-            self.load_page(pid)
-        self._undo.append((pid, [dict(c) for c in self.chars]))
-        self.chars = [dict(c) for c in chars]
-        db.save_page(pid, chars=self.chars, orphans=self.orphans)
-        self.refresh_view()
-        self.status.setText("已重做一步")
+        self._restore_edit(self._redo, self._undo, "重做")
 
     def load_page(self, pid: str) -> None:
         page = db.load_page(pid)
@@ -1169,7 +1185,7 @@ class MainWindow(QMainWindow):
         self.lines = page["lines"]
         img = pipeline.page_image_path(pid)
         path = str(img) if img.exists() else page["image_path"]
-        self.image.set_page(path, self.chars)
+        self.image.set_page(path, self.chars, self.orphans)
         # 窗口还没显示完时视口尺寸不准，等一拍再按宽度铺一次
         QTimer.singleShot(60, self.image.fit_width)
         text, positions, self.line_starts = build_text(self.chars)
@@ -1194,6 +1210,8 @@ class MainWindow(QMainWindow):
         if not self.cur_page:
             return
         pid = self.cur_page["id"]
+        if self.dirty:
+            self.save_now()
         db.set_page_lock(pid, which, on)
         self.cur_page["text_locked" if which == "text" else "boxes_locked"] = 1 if on else 0
         self._apply_locks(self.cur_page)
@@ -1201,6 +1219,12 @@ class MainWindow(QMainWindow):
         self.status.setText("文本已锁定，改不了" if (which == "text" and on) else
                             "文本已解锁" if which == "text" else
                             "截取框已锁定，拖不动也删不掉" if on else "截取框已解锁")
+
+    def _text_locked_hint(self) -> bool:
+        if self.cur_page and self.cur_page.get("text_locked"):
+            self.status.setText("文字已锁定。只删框请先关闭框字绑定。")
+            return True
+        return False
 
     def _boxes_locked_hint(self) -> bool:
         if self.cur_page and self.cur_page.get("boxes_locked"):
@@ -1260,7 +1284,10 @@ class MainWindow(QMainWindow):
         self.status.setText("有未保存的修改…")
 
     def on_box_changed(self, idx: int, x0: int, y0: int, x1: int, y1: int) -> None:
+        if self._boxes_locked_hint():
+            return
         if 0 <= idx < len(self.chars):
+            self._snapshot()
             c = self.chars[idx]
             c.update({"x0": x0, "y0": y0, "x1": x1, "y1": y1})
             self.dirty = True
@@ -1276,6 +1303,31 @@ class MainWindow(QMainWindow):
         new_text = self.text.toPlainText()
         old_text, _positions, _starts = build_text(self.chars)
         if new_text == old_text:
+            return
+        if self._text_locked_hint():
+            self.text.set_page_text(old_text)
+            return
+        if self.cur_page.get("boxes_locked"):
+            # 锁框时允许逐字替换，不能增删或拆分已有框。
+            parts = new_text.split("\n")
+            if (list(map(len, parts)) != list(map(len, old_text.split("\n")))
+                    or any(len(c["t"]) != 1 for c in self.chars)):
+                self.text.set_page_text(old_text)
+                self.status.setText("框已锁定，增删字或换行前请解锁。")
+                return
+            self._snapshot()
+            self._save_box_sidecar("pre-text-edit")
+            for i, (c, t) in enumerate(zip(self.chars, "".join(parts))):
+                if c["t"] != t:
+                    db.add_edit(self.cur_page["id"], i, "fix", c["t"], t)
+                    c.update(orig=c.get("orig") or c["t"], t=t, st="fixed")
+            self.image.set_chars(self.chars)
+            self.dirty = True
+            return
+        if any(len(c["t"]) != 1 for c in self.chars):
+            # difflib 的字符下标不能直接索引含英文词或无字框的记录。
+            self.text.set_page_text(old_text)
+            self.status.setText("含空框或多字框，请先用右键逐框修改。")
             return
         self._snapshot()
         self._save_box_sidecar("pre-text-edit")
@@ -1383,10 +1435,11 @@ class MainWindow(QMainWindow):
 
         got = "".join(c["t"] for c in out)
         if got != new_flat:
-            # 映射没对上（整段粘贴最常见）：文字照收，框只按「行」重铺，
-            # 绝不整页重排，也绝不动别的行。
-            out = self._redistribute_by_lines(new_flat, lines, old_chars)
-            self.status.setText("整段改动：文字已接收，框按行重新铺开")
+            # 失败时不允许均分覆盖现有手调框。
+            self.orphans = self._undo[-1][2]
+            self.text.set_page_text(old_text)
+            self.status.setText("无法安全对齐，已撤回本次修改，请分段编辑。")
+            return
 
         self.chars = out
         text, positions, self.line_starts = build_text(self.chars)
@@ -1403,7 +1456,7 @@ class MainWindow(QMainWindow):
             from ..config import DATA_DIR
             d = DATA_DIR / "boxsnap" / pid
             d.mkdir(parents=True, exist_ok=True)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
+            stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 10**9:09d}"
             (d / f"{stamp}-{tag}.json").write_text(
                 json.dumps(self.chars, ensure_ascii=False), encoding="utf-8")
             olds = sorted(d.glob("*.json"))
@@ -1776,6 +1829,8 @@ class MainWindow(QMainWindow):
         return Path(path) if path else None
 
     def drop_box_keep_text(self, idx: int | None = None) -> None:
+        if self._boxes_locked_hint():
+            return
         """Del：把这个框删掉，但右边的字留着——空框/错框很常见，别连累文字。"""
         if idx is None:
             idx = self.current_idx()
@@ -1792,6 +1847,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"第 {idx + 1} 个框已删掉，字还留在右边（Ctrl+Z 可退）")
 
     def toggle_en(self, idx: int) -> None:
+        if self._text_locked_hint():
+            return
         """把某个框标成英文：导出时和左右相邻的英文框拼成一个词，不拆行。"""
         if not (0 <= idx < len(self.chars)):
             return
@@ -1813,6 +1870,8 @@ class MainWindow(QMainWindow):
             self.status.setText(f"已钉住第 {idx + 1} 个字（再按 Enter 解除）")
 
     def mark_status(self, st: str) -> None:
+        if self._text_locked_hint():
+            return
         idx = self.current_idx()
         if not (0 <= idx < len(self.chars)):
             return
@@ -1879,6 +1938,8 @@ class MainWindow(QMainWindow):
             self.status.setText(f"“{c['t']}”已入库")
 
     def auto_fill_from_lib(self) -> None:
+        if self._text_locked_hint():
+            return
         """用字库里最相似的笔迹补全本页的“待确认”字。"""
         if not self.cur_page:
             return
@@ -1898,7 +1959,7 @@ class MainWindow(QMainWindow):
         ) != QMessageBox.Yes:
             return
         img = str(pipeline.page_image_path(self.cur_page["id"]))
-        tmp = Path("data/cache/_tmp_auto.png")
+        tmp = pipeline.CACHE_DIR / "_tmp_auto.jpg"
         tmp.parent.mkdir(parents=True, exist_ok=True)
         filled = 0
         for i in targets:
@@ -1921,7 +1982,7 @@ class MainWindow(QMainWindow):
             ch["t"] = best[1]["ch"]
             ch["st"] = "fixed"
             ch["orig"] = "△"
-            db.add_edit(self.cur_page["id"], i, "auto_fill", "△", ch["t"], ch["t"])
+            db.add_edit(self.cur_page["id"], i, "auto_fill", "△", ch["t"])
             filled += 1
         tmp.unlink(missing_ok=True)
         if filled:
@@ -1941,6 +2002,8 @@ class MainWindow(QMainWindow):
         if not lib:
             QMessageBox.information(self, "字库为空", "先入库一些字，再来做整本比对。")
             return
+        if self.dirty:
+            self.save_now()
         targets = db.unknown_chars(self.cur_page["book_id"])
         if not targets:
             QMessageBox.information(self, "没有待确认的字", "这本里没有被标成“待确认”的字。")
@@ -2016,7 +2079,7 @@ class MainWindow(QMainWindow):
         n = 0
         for pid, items in by_page.items():
             page = db.load_page(pid)
-            if not page:
+            if not page or page["text_locked"]:
                 continue
             chars = page["chars"]
             for idx, guess in items:
@@ -2030,8 +2093,7 @@ class MainWindow(QMainWindow):
             db.save_page(pid, chars=chars)
         self.reload_tree()
         if self.cur_page:
-            self.cur_page = db.load_page(self.cur_page["id"])
-            self.refresh_view()
+            self.load_page(self.cur_page["id"])
         self.status.setText(f"整本补全：填了 {n} 个字")
 
     def search_similar(self) -> None:
@@ -2164,6 +2226,8 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def nudge_boxes(self, dx: int, dy: int) -> None:
+        if self._boxes_locked_hint():
+            return
         """整页所有框一起挪一点：版面切分整体偏了时，一次就能对齐。"""
         if not self.chars or not self.cur_page:
             return
@@ -2205,6 +2269,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"已把 {a:+.1f}° 写回图片，字框按新方向重排")
 
     def edit_char_at(self, idx: int) -> None:
+        if self._text_locked_hint():
+            return
         """右键框 → 直接打字改这个字，比先去右边改再回来对框快得多。"""
         if not (0 <= idx < len(self.chars)):
             return
@@ -2396,13 +2462,18 @@ class MainWindow(QMainWindow):
         return out
 
     def on_boxes_moved(self) -> None:
+        if self._boxes_locked_hint():
+            return
         """多选整组拖动结束后落库——不然重绘一次又弹回去。"""
+        self._snapshot()
         self.chars = self.image.collect_chars(self.chars)
         self.dirty = True
         self._update_lock_label(self.current_book_id()) if self.current_book_id() else None
         self.status.setText("已移动选中的框（Ctrl+Z 可撤销）")
 
     def align_multi(self) -> None:
+        if self._boxes_locked_hint():
+            return
         """把选中的框排到同一条水平线上（取它们中心 y 的中位数）。"""
         sel = sorted(self.image.multi)
         if len(sel) < 2:
@@ -2428,7 +2499,7 @@ class MainWindow(QMainWindow):
         sel = sorted(self.image.multi)
         if len(sel) > 1:
             m.addAction(f"把选中的 {len(sel)} 个框排齐（同一水平线）", self.align_multi)
-            m.addAction(f"删除选中的 {len(sel)} 个框（保留文字）", self.drop_multi)
+            m.addAction(f"删除选中的 {len(sel)} 个框（保留文字）", lambda: self.drop_multi(keep_text=True))
             m.addSeparator()
         if 0 <= idx < len(self.chars):
             # 改字会改文本，改框只动位置——分成两个子菜单，避免点错
@@ -2441,9 +2512,9 @@ class MainWindow(QMainWindow):
                                 lambda: self.toggle_en(idx))
 
             box_menu = m.addMenu("改框（不动文本）")
-            box_menu.addAction("并入前一个字", lambda: self.merge_left(idx))
-            box_menu.addAction("删除此框（文字保留）", lambda: self.drop_box(idx))
-            box_menu.addAction("此框改为图表区（不参与文字）", lambda: self.mark_as_figure(idx))
+            text_menu.addAction("并入前一个字（删除当前字）", lambda: self.merge_left(idx))
+            box_menu.addAction("删除此框（文字保留）", lambda: self.drop_box_keep_text(idx))
+            text_menu.addAction("此框改为图表区（替换当前字）", lambda: self.mark_as_figure(idx))
 
             mark_menu = m.addMenu("标注")
             mark_menu.addAction("无法确认（Ctrl+U）", lambda: self.mark_status("unknown"))
@@ -2473,6 +2544,8 @@ class MainWindow(QMainWindow):
         self.char_menu(idx).exec(gpos)
 
     def clear_orphans(self) -> None:
+        if self._boxes_locked_hint():
+            return
         """清掉删字后留下的空框（它们只画在图上，不参与文字）。"""
         if not self.orphans:
             self.status.setText("本页没有空框")
@@ -2480,12 +2553,14 @@ class MainWindow(QMainWindow):
         n = len(self.orphans)
         self._snapshot()
         self.orphans = []
-        self.image.set_page(self.page_image_path(self.cur_page['id']), self.chars, self.orphans)
+        self.image.set_page(str(pipeline.page_image_path(self.cur_page["id"])), self.chars, self.orphans)
         self.dirty = True
         self.save_now()
         self.status.setText(f"清掉 {n} 个空框")
 
     def swap_chars(self, i: int, j: int) -> None:
+        if self._text_locked_hint():
+            return
         """对调两个字：只换文字，框留在原位（框记录的是“写在哪”）。"""
         if not (0 <= i < len(self.chars) and 0 <= j < len(self.chars)):
             return
@@ -2503,6 +2578,8 @@ class MainWindow(QMainWindow):
         self.status.setText("已对调两个字（记得保存）")
 
     def mark_as_figure(self, idx: int) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         """这个框其实是手绘图/表格，不当作文字。"""
         if not (0 <= idx < len(self.chars)):
             return
@@ -2524,6 +2601,8 @@ class MainWindow(QMainWindow):
         self.status.setText("已标为重点" if v else "已取消重点")
 
     def replace_image(self) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         if not self.cur_page:
             return
         path, _ = QFileDialog.getOpenFileName(self, "选择新照片", "", "图片 (*.png *.jpg *.jpeg)")
@@ -2531,6 +2610,8 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "替换图片", "换图后会重新识别本页，覆盖现有文本与框，继续？") != QMessageBox.Yes:
             return
+        self.save_now()
+        db.backup_db("pre-replace")
         db.save_page(self.cur_page["id"], status="pending")
         db.x("UPDATE pages SET image_path=? WHERE id=?", (path, self.cur_page["id"]))
         try:
@@ -2585,6 +2666,11 @@ class MainWindow(QMainWindow):
         box.exec()
         if box.clickedButton() not in (b_reocr, b_img):
             return
+        if any(p["boxes_locked"] or p["text_locked"] for p, _ in pairs):
+            QMessageBox.warning(self, "已锁定", "待替换的页中有已锁定文字或框的页，已取消整本换图。")
+            return
+        self.save_now()
+        db.backup_db("pre-replace-book")
         reocr = box.clickedButton() is b_reocr
         done = 0
         for pg, f in pairs:
@@ -2620,6 +2706,8 @@ class MainWindow(QMainWindow):
         self.update_mode_bar()
 
     def on_box_created(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        if self._boxes_locked_hint() or (self.box_bound and self._text_locked_hint()):
+            return
         """手动画了一个新字框：问一句是什么字，按位置插进 chars。"""
         if not self.cur_page:
             return
@@ -2671,7 +2759,7 @@ class MainWindow(QMainWindow):
         self.refresh_view(select=idx)
 
     def merge_left(self, idx: int) -> None:
-        if self._boxes_locked_hint():
+        if self._text_locked_hint() or self._boxes_locked_hint():
             return
         """把这一格并进前一个字（OCR 把一个字拆成两格时用）。"""
         if not (0 < idx < len(self.chars)):
@@ -2695,6 +2783,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"已合并：保留「{a['t']}」，原为「{before}」")
 
     def drop_char(self, idx: int) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         """Del：把这一格连同右边的字一起删掉，后面的框自然前移。
 
         以前 Del 只删框留着字，删掉表头两个框后正文还留着「周日」，
@@ -2711,6 +2801,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"已删掉「{t}」和它的框（Ctrl+Z 可退）")
 
     def strip_header(self) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         """一键去掉页首表头（Date/Page/星期/日期那行）。"""
         if not self.chars:
             return
@@ -2735,7 +2827,7 @@ class MainWindow(QMainWindow):
         self.status.setText(f"去掉表头 {len(head)} 个字")
 
     def drop_box(self, idx: int) -> None:
-        if self._boxes_locked_hint():
+        if self._text_locked_hint() or self._boxes_locked_hint():
             return
         """删掉这一格（印刷横线被误认成字时用），不留占位。"""
         if not (0 <= idx < len(self.chars)):
@@ -2996,10 +3088,13 @@ class MainWindow(QMainWindow):
         cur = self.tree.currentItem()
         while cur:
             kind, ident = cur.data(0, Qt.UserRole)
+            if kind == "page":
+                row = db.page(ident)
+                return row["book_id"] if row else None
             if kind == "book":
                 return ident
             cur = cur.parent()
-        return None
+        return (self.cur_page or {}).get("book_id")
 
     def _run_import(self, book_id: str, paths: list[str]) -> None:
         todo, skipped = [], 0
@@ -3044,11 +3139,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "有些照片没导进来", f"{detail}{more}\n\n修好之后可以把这几张单独再选一次。")
 
     def redo_book(self) -> None:
-        locked = [p for p in db.pages_of(self.current_book_id() or "") if p["text_locked"]]
+        if not self.cur_page:
+            return
+        locked = [p for p in db.pages_of(self.cur_page["book_id"]) if p["text_locked"] or p["boxes_locked"]]
         if locked:
             QMessageBox.warning(
-                self, "有页锁定了文字",
-                f"这本书有 {len(locked)} 页「确定文本」了（第 "
+                self, "有页锁定了文字或框",
+                f"这本书有 {len(locked)} 页锁定了文字或框（第 "
                 + "、".join(str(p['page_no']) for p in locked[:8])
                 + " 页…）。整本重跑会覆盖它们的文字，先解锁再来。")
             return
@@ -3058,6 +3155,8 @@ class MainWindow(QMainWindow):
         pages = db.pages_of(self.cur_page["book_id"])
         if QMessageBox.question(self, "重跑整本", f"会覆盖这 {len(pages)} 页的文本与框，继续？") != QMessageBox.Yes:
             return
+        self.save_now()
+        db.backup_db("pre-redo-book")
         dlg = QProgressDialog("准备中…", "停止", 0, len(pages), self)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
@@ -3087,6 +3186,7 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, "重跑 OCR", "只替换文字，字框保持不动。继续？") != QMessageBox.Yes:
             return
+        self.save_now()
         try:
             lines = ocr.transcribe(self.cur_page["image_path"])
         except Exception as e:  # noqa: BLE001
@@ -3094,7 +3194,9 @@ class MainWindow(QMainWindow):
             return
         text = "".join(lines)
         chars = [dict(c) for c in self.chars]
-        if len(text) == len(chars):
+        if text and len(text) == len(chars):
+            db.backup_db("pre-redo-text")
+            self._save_box_sidecar("pre-redo-text")
             for c, t in zip(chars, text):
                 c["t"] = t
                 c["st"] = "ok"
@@ -3110,27 +3212,99 @@ class MainWindow(QMainWindow):
         if ans == QMessageBox.Yes:
             self.redo_ocr()
 
+    def choose_box_model(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择可信的单类字框模型", "", "YOLO (*.pt)")
+        if path:
+            db.set_setting("char_model", path)
+            self.status.setText(f"新草稿将使用 {Path(path).name}，已有草稿不变")
+        return path
+
+    def train_boxes(self):
+        from .training import train_book
+        if self.cur_page:
+            train_book(self, self.cur_page["book_id"])
+        else:
+            self.status.setText("请先点选要训练的日记页")
+
     def pick_char_model(self) -> None:
-        """选一个训练好的字框模型，存进设置，然后用它重排当前页。"""
-        cur = db.get_setting("char_model", "")
-        path, _ = QFileDialog.getOpenFileName(self, "选字框模型（best.pt）",
-                                              str(Path(cur).parent) if cur else "",
-                                              "PyTorch 模型 (*.pt);;所有文件 (*)")
-        if not path:
+        """整本草稿在同一窗口校对。只有明确选择应用才写回对应页。"""
+        from .. import chardet, review
+        from ..config import DATA_DIR
+        from .box_review import BoxReview
+        if not self.cur_page:
+            self.status.setText("请先在左栏点选一页")
             return
-        db.set_setting("char_model", path)
-        self.status.setText(f"字框模型：{Path(path).name}")
-        if QMessageBox.question(self, "用字框模型重排",
-                                "现在就用这个模型重排当前页？文字不会动。") == QMessageBox.Yes:
-            self.redo_boxes_only()
+        if self.dirty:
+            self.save_now()
+        pid = self.cur_page["id"]
+        folder = DATA_DIR / "box_review"
+        image = pipeline.page_image_path(pid)
+        path = folder / f"{pid}.json"
+        try:
+            if not path.exists():
+                if self._boxes_locked_hint():
+                    return
+                model = db.get_setting("char_model", "") or str(folder / "pilot.pt")
+                if not Path(model).is_file():
+                    model = self.choose_box_model()
+                if not model:
+                    return
+                self.status.setText("正在本地检测字框…")
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    boxes = chardet.detect(image, model, conf=.30)
+                finally:
+                    QApplication.restoreOverrideCursor()
+                if not boxes:
+                    raise ValueError("模型未检测到字框，未修改本页。")
+                review.save(path, review.draft(image, boxes))
+            pages = [(p["page_no"], p["id"], pipeline.page_image_path(p["id"]))
+                     for p in db.pages_of(self.cur_page["book_id"])
+                     if (folder / (p["id"] + ".json")).exists()]
+            start = next(i for i, item in enumerate(pages) if item[1] == pid)
+            dlg = BoxReview(folder, pages, self, start=start)
+            try:
+                if dlg.exec() != QDialog.Accepted:
+                    self.status.setText("校框进度已单独保存，正文和原框未变")
+                    return
+                _, target, image = pages[dlg.index]
+                record = review.load(dlg.path, image)
+            finally:
+                dlg.guard.unlock()
+                dlg.deleteLater()
+            page = db.load_page(target)
+            if not record["confirmed"] or page["boxes_locked"]:
+                raise ValueError("请先确认草稿，并检查本页原框是否已锁定")
+            from PIL import Image
+            with Image.open(image) as im:
+                review.validate(record["boxes"], *im.size)
+            mapped = review.map_confirmed(page["chars"], record["boxes"])
+            if mapped == page["chars"]:
+                self.status.setText("原框与草稿坐标已一致")
+                return
+            if QMessageBox.question(self, "应用字框",
+                    f"逐行数量一致，仍可能错配。要替换第 {page['page_no']} 页坐标吗？将先备份，正文不变。",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            if db.load_page(target) != page:
+                raise ValueError("本页已变化，请重新加载")
+            db.backup_db("pre-yolo")
+            if target != pid:
+                self.jump_to(target)
+            self._snapshot()
+            db.save_page(target, chars=mapped)
+            self.load_page(target)
+            self.status.setText("已更新坐标，请逐行复核。Ctrl+Z 可撤销。")
+        except Exception as exc:
+            QMessageBox.warning(self, "未应用字框", str(exc))
 
     def redo_boxes_only(self) -> None:
         """只按现有文字重排字框，不调用 OCR。"""
         if self._boxes_locked_hint():
             return
-        db.backup_db("pre-rebox")
         if not self.cur_page:
             return
+        self.save_now()
         groups: dict[int, list[str]] = {}
         for c in self.chars:
             groups.setdefault(int(c.get("line", 0)), []).append(c["t"])
@@ -3141,6 +3315,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "重跑框", "文字不动，只按现有文字重排字框。继续？") != QMessageBox.Yes:
             return
         try:
+            db.backup_db("pre-rebox")
             pipeline.relayout(self.cur_page["id"], lines)
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "失败", str(e))
@@ -3171,6 +3346,7 @@ class MainWindow(QMainWindow):
         btn = box.clickedButton()
         if btn is None or btn not in (b_chars, b_box, b_raw):
             return
+        self.save_now()
         db.backup_db("pre-redo-ocr")
         try:
             pipeline.redo_ocr(self.cur_page["id"],
@@ -3253,7 +3429,7 @@ class MainWindow(QMainWindow):
 
         qwen = config.qwen_cfg()
         lines = [
-            "Foxy-OCR 0.9 — 日记手写校对工具",
+            f"Foxy-OCR {config.VERSION} — 日记手写校对工具",
             f"数据目录：{config.DATA_DIR}",
             f"识别模型：{qwen.get('model') or '（没配）'}",
             f"Azure 行框：{'开' if db.get_setting('azure_boxes', '1') == '1' else '关'}",
@@ -3275,6 +3451,8 @@ class MainWindow(QMainWindow):
             self.status.setText("Del 在文本框里是删字；要删框请先点一下左边的框")
             return
         """Del：编辑截取里删掉所有选中的框，平时只删当前框——都不动右边文字。"""
+        if self.box_bound and self._text_locked_hint():
+            return
         if self.image.multi_mode and self.image.multi_indices():
             n = self.drop_multi()
             self.status.setText(f"删掉 {n} 个框" + ("（文字一起删了）" if self.box_bound else "，文字没动"))
@@ -3290,21 +3468,30 @@ class MainWindow(QMainWindow):
         self.status.setText("编辑截取：框选多个框，Del 一起删，Ctrl+Shift+S 切分" if on else "已退出编辑截取")
         self.update_mode_bar()
 
-    def drop_multi(self) -> int:
+    def drop_multi(self, keep_text=False) -> int:
+        bound = self.box_bound and not keep_text
+        if self._boxes_locked_hint() or (bound and self._text_locked_hint()):
+            return 0
         idxs = self.image.multi_indices()
         if not idxs:
             return 0
         self._snapshot()
         for i in reversed(idxs):
-            if self.box_bound:
-                self.drop_char(i)
+            c = self.chars[i]
+            if bound:
+                self.chars.pop(i)
+                db.add_edit(self.cur_page["id"], i, "del_char", c["t"], "")
             else:
-                self.drop_box_keep_text(i)
+                c.update(st="nobox", x1=c["x0"], y1=c["y0"])
+                db.add_edit(self.cur_page["id"], i, "drop_box", "", "")
+        self.refresh_view()
         self.image.multi.clear()
         self.image.set_multi_mode(True)
         return len(idxs)
 
     def split_multi(self) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         idxs = self.image.multi_indices()
         if not idxs:
             QMessageBox.information(self, "切分", "先在「编辑截取」里选中要切的框。")
@@ -3312,17 +3499,25 @@ class MainWindow(QMainWindow):
         n, ok = QInputDialog.getInt(self, "切分", "把这个框切成几个？", 2, 2, 12)
         if not ok:
             return
+        if any(self.chars[i]["x1"] - self.chars[i]["x0"] < 3 * n for i in idxs):
+            self.status.setText("选中框太窄，无法切分。请减少份数或先拉宽选框。")
+            return
         self._snapshot()
         for i in reversed(idxs):
             self._split_one(i, n)
         self.image.multi.clear()
         self.image.set_multi_mode(True)
+        self.refresh_view()
         self.status.setText(f"已切分 {len(idxs)} 个框，每框 {n} 份；右侧多出来的字是 ▢，需要你填")
 
     def _split_one(self, idx: int, n: int) -> None:
+        if self._text_locked_hint() or self._boxes_locked_hint():
+            return
         c = self.chars[idx]
         x0, x1 = c["x0"], c["x1"]
-        w = max(4, (x1 - x0) // n)
+        if x1 - x0 < 3 * n:
+            return
+        w = (x1 - x0) // n
         parts = []
         for k in range(n):
             d = dict(c)

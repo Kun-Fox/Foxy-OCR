@@ -13,6 +13,8 @@ sys.path.insert(0, ".")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from foxy import db, pipeline  # noqa: E402
+from offline_fixture import use_offline_ocr
+use_offline_ocr()
 
 db.set_setting("welcomed", "1")
 from foxy.ui.main_window import MainWindow  # noqa: E402

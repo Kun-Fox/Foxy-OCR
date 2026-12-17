@@ -71,6 +71,11 @@ class ImageView(QGraphicsView):
 
     def set_page(self, image_path: str, chars: list[dict],
                  orphans: list[dict] | None = None) -> None:
+        self._clear_drag()
+        self._area_start = self._area_item = None
+        self._band_start = self._band_item = None
+        self.multi.clear()
+        self.locked = None
         self.scene_.clear()
         self.rects = []
         self.current = -1
@@ -104,6 +109,7 @@ class ImageView(QGraphicsView):
         for r in self.rects:
             self.scene_.removeItem(r)
         self.rects = []
+        self.multi.clear()
         self._chars = [dict(c) for c in chars]
         for i, c in enumerate(chars):
             r = QGraphicsRectItem(QRectF(c["x0"], c["y0"], max(2, c["x1"] - c["x0"]), max(2, c["y1"] - c["y0"])))
@@ -218,7 +224,7 @@ class ImageView(QGraphicsView):
             self.viewport().setCursor(Qt.ClosedHandCursor)
             ev.accept()
             return
-        if ev.button() == Qt.LeftButton and self.multi_mode:
+        if ev.button() == Qt.LeftButton and self.multi_mode and not self.boxes_locked:
             pos = self.mapToScene(ev.position().toPoint())
             idx = self._hit_char(pos)
             if idx >= 0:
@@ -309,7 +315,7 @@ class ImageView(QGraphicsView):
             return self.locked
         best, best_area = -1, 1e18
         for i, item in enumerate(self.rects):
-            if item.rect().width() <= 1 or item.rect().height() <= 1:
+            if item.data(2) or item.data(1) == "nobox" or item.rect().width() <= 1 or item.rect().height() <= 1:
                 continue
             r = item.rect()
             if r.contains(pos):
@@ -321,7 +327,7 @@ class ImageView(QGraphicsView):
         # 没命中：只有离得很近才算，别整页乱抓
         best, bestd = -1, 1e18
         for i, item in enumerate(self.rects):
-            if item.rect().width() <= 1 or item.rect().height() <= 1:
+            if item.data(2) or item.data(1) == "nobox" or item.rect().width() <= 1 or item.rect().height() <= 1:
                 continue
             r = item.rect()
             cx, cy = (r.left() + r.right()) / 2, (r.top() + r.bottom()) / 2
@@ -457,7 +463,7 @@ class ImageView(QGraphicsView):
             self.viewport().update()
             return
         item = self.itemAt(ev.position().toPoint())
-        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1
+        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) and item.data(0) is not None else -1
         if idx != getattr(self, "_hover", -2):
             self._hover = idx
             self.hovered.emit(idx)
@@ -474,11 +480,14 @@ class ImageView(QGraphicsView):
 
     def collect_chars(self, chars: list[dict]) -> list[dict]:
         """把场景里当前的框位置抄回字表——防止「拖了但没落库，一次重绘又弹回去」。"""
-        if len(self.rects) != len(chars):
+        if self.boxes_locked or len(self.rects) != len(chars):
             return [dict(c) for c in chars]
         out = []
         for c, r in zip(chars, self.rects):
             d = dict(c)
+            if c.get("punct") or c.get("st") == "nobox":
+                out.append(d)
+                continue
             rr = r.rect()
             d["x0"], d["y0"] = int(round(rr.left())), int(round(rr.top()))
             d["x1"], d["y1"] = int(round(rr.right())), int(round(rr.bottom()))
@@ -520,6 +529,10 @@ class ImageView(QGraphicsView):
                 sig = self.boxCreated if self.add_mode else self.areaSelected
                 sig.emit(int(r.left()), int(r.top()), int(r.right()), int(r.bottom()))
             return
+        if self._group is not None:
+            if self._moved and not self.boxes_locked:
+                self.boxesMoved.emit()
+            return
         if self._resize:
             idx, _ = self._resize
             r = self.rects[idx].rect()
@@ -546,7 +559,7 @@ class ImageView(QGraphicsView):
 
     def contextMenuEvent(self, ev):
         item = self.itemAt(ev.pos())
-        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) else -1
+        idx = int(item.data(0)) if isinstance(item, QGraphicsRectItem) and item.data(0) is not None else -1
         if idx < 0:
             # 框隐藏时也能右键：按位置找一个最近的字框
             idx = self._hit_char(self.mapToScene(ev.pos()))
@@ -556,7 +569,7 @@ class ImageView(QGraphicsView):
 
     def _edge_at(self, item: QGraphicsRectItem, p: QPointF) -> int | None:
         r = item.rect()
-        tol = 10 / max(0.05, self.transform().m11())
+        tol = min(8 / max(0.05, self.transform().m11()), r.width() / 3, r.height() / 3)
         edge = 0
         if abs(p.x() - r.left()) < tol:
             edge |= 1

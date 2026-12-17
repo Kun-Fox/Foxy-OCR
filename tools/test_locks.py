@@ -41,9 +41,43 @@ before = len(w.chars)
 w.drop_box(0)
 assert len(w.chars) == before, "锁定后不该能删框"
 
+w.nudge_boxes(3, 0)
+w.drop_box_keep_text(0)
+w.drop_char(0)
+w.mark_as_figure(0)
+assert w.chars[0]["x0"] == 10 and w.chars[0]["t"] == "测" and w.chars[0]["st"] == "ok"
+w.set_page_lock("boxes", False)
+w.drop_char(0)
+assert len(w.chars) == 1
+menu = w.char_menu(0)
+box_menu = next(a.menu() for a in menu.actions() if a.text().startswith("改框"))
+next(a for a in box_menu.actions() if "删除此框" in a.text()).trigger()
+w.save_now()
+assert w.chars[0]["st"] == "nobox" and w.chars[0]["t"] == "测"
+assert w.chars[0]["x1"] == w.chars[0]["x0"]
+w.undo()
+assert w.chars[0]["x1"] == 60
 w.set_page_lock("text", False)
 w.set_page_lock("boxes", False)
 assert not w.text.isReadOnly() and not w.image.boxes_locked
 w.drop_box(0)
 assert len(w.chars) == before - 1, "解锁后应该能删"
+# 从菜单走到推理、独立确认、实际映射、撤销。用假模型，不联网。
+from PIL import Image
+from PySide6.QtWidgets import QFileDialog, QMessageBox
+from foxy import chardet, pipeline
+from foxy.ui.box_review import BoxReview
+
+w.undo()
+assert w.chars[0]["t"] == "测"
+Image.new("RGB", (120,120)).save(pipeline.page_image_path(pid))
+QFileDialog.getOpenFileName = lambda *args: ("dummy.pt", "")
+QMessageBox.question = lambda *args: QMessageBox.Yes
+chardet.detect = lambda *args, **kwargs: [[24, 22, 66, 66, .8]]
+BoxReview.exec = lambda dlg: (dlg.toggle_confirmed(), BoxReview.Accepted)[1]
+w.pick_char_model()
+assert db.load_page(pid)["chars"][0]["x0"] == 24
+assert w.text.toPlainText() == "测"
+w.undo()
+assert db.load_page(pid)["chars"][0]["x0"] == 10
 print("ALL PASS")

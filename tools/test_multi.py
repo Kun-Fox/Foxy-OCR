@@ -4,13 +4,15 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("FOXY_DATA", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "_test_multi"))
+os.environ["FOXY_DATA"] = str(Path(__file__).resolve().parents[1] / "data" / "_test_multi")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import shutil  # noqa: E402
 
 shutil.rmtree(os.environ["FOXY_DATA"], ignore_errors=True)
 
 from foxy import db, pipeline  # noqa: E402
+from offline_fixture import use_offline_ocr
+use_offline_ocr()
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 db.set_setting("welcomed", "1")
@@ -43,9 +45,17 @@ check("文字也少了 3 个字", len(w.text.toPlainText().replace("\n", "")) ==
 check("没有 nobox 残留", not any(c.get("st") == "nobox" for c in w.chars))
 check("字数少 3", len(w.chars) == n0 - 3)
 
+# 合成页不保证第 11 个框足够宽，分别覆盖过窄和正常切分。
+from PySide6.QtWidgets import QInputDialog
+QInputDialog.getInt = lambda *args: (3, True)
 w.image.multi = {10}
 before = len(w.chars)
-w._split_one(10, 3)
+w.chars[10]["x1"] = w.chars[10]["x0"] + 6
+w.split_multi()
+check("太窄的框不切分", len(w.chars) == before and "太窄" in w.status.text())
+w.chars[10]["x1"] = w.chars[10]["x0"] + 90
+w.split_multi()
+check("切分后界面已同步", len(w.image.rects) == len(w.chars))
 check("切分后多 2 个字", len(w.chars) == before + 2)
 check("新字是 ▢ 且待确认", [c["t"] for c in w.chars[11:13]] == ["▢", "▢"]
       and all(c["st"] == "unknown" for c in w.chars[11:13]))

@@ -1,87 +1,117 @@
-"""可选的字级框检测：用自己训练的小 YOLO 模型找“每个字一个框”。
-
-和 det.py 一样走子进程：模型和 ultralytics 装在一个单独的 Python 里（D:\\yolo_env），
-不塞进 exe。没有模型文件就当没这功能，上层退回投影切字。
-
-训练与导出见 tools/export_yolo.py、tools/train_chars.py。
-"""
+"""本地单类字框检测。独立 YOLO 环境运行，主程序只接收像素坐标与分数。"""
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
 
-_CANDIDATES = [
-    os.environ.get("FOXY_YOLO_PYTHON", ""),
-    r"D:\yolo_env\Scripts\python.exe",
-]
 
-_SNIPPET = r"""
-import json, sys
-from ultralytics import YOLO
-model_path, image_path, conf = sys.argv[1], sys.argv[2], float(sys.argv[3])
-m = YOLO(model_path)
-res = m.predict(image_path, conf=conf, imgsz=1024, verbose=False)
-boxes = []
-for r in res:
-    for b in r.boxes:
-        x0, y0, x1, y1 = [float(v) for v in b.xyxy[0].tolist()]
-        boxes.append([x0, y0, x1, y1, float(b.conf[0])])
-print(json.dumps(boxes))
-"""
-
-
-def python_path() -> str | None:
-    for c in _CANDIDATES:
-        if c and Path(c).exists():
+def python_path():
+    for c in (os.getenv("FOXY_YOLO_PYTHON"), r"D:\yolo_env\Scripts\python.exe"):
+        if c and Path(c).is_file():
             return c
     return None
 
 
-def available(model_path: str | None) -> bool:
-    return bool(model_path) and Path(model_path).exists() and python_path() is not None
+def available(model_path):
+    return bool(model_path and Path(model_path).is_file() and python_path())
 
 
-def char_boxes(image_path: str, model_path: str, conf: float = 0.25,
-               timeout: int = 300) -> list[tuple[int, int, int, int]] | None:
-    """返回字框（像素坐标，按 x 排序）；不可用时返回 None。"""
-    if not available(model_path):
-        return None
-    py = python_path()
-    try:
-        out = subprocess.run(
-            [py, "-c", _SNIPPET, str(model_path), image_path, str(conf)],
-            capture_output=True, text=True, timeout=timeout)
-    except Exception:  # noqa: BLE001
-        return None
-    if out.returncode != 0:
-        return None
-    for line in reversed(out.stdout.strip().splitlines()):
-        line = line.strip()
-        if not line.startswith("["):
+def positions(length, side):
+    span = max(0, length - side)
+    steps = max(1, math.ceil(span / (side * 0.72)))
+    return sorted({round(span * i / steps) for i in range(steps + 1)})
+
+
+def suppress(boxes):
+    """跨切片去重，优先保留高分的完整框。"""
+    kept = []
+    for a, b, c, d, score in sorted(boxes, key=lambda x: -x[4]):
+        area = (c-a)*(d-b)
+        if area <= 0:
             continue
-        try:
-            raw = json.loads(line)
-        except Exception:  # noqa: BLE001
-            continue
-        boxes = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in raw if len(b) >= 4]
-        return sorted(boxes, key=lambda b: (round((b[1] + b[3]) / 2, -1), b[0])) or None
-    return None
-
-
-def group_lines(boxes: list[tuple[int, int, int, int]]) -> list[list[tuple[int, int, int, int]]]:
-    """把字框按纵向重叠分行（模型只给字框，行要自己归）。"""
-    rows: list[list[tuple[int, int, int, int]]] = []
-    for b in sorted(boxes, key=lambda b: (b[1] + b[3]) / 2):
-        cy = (b[1] + b[3]) / 2
-        for row in rows:
-            ry = sum((r[1] + r[3]) / 2 for r in row) / len(row)
-            if abs(cy - ry) < 0.5 * max(1, (b[3] - b[1])):
-                row.append(b)
+        for l, t, r, bot, _ in kept:
+            inter = max(0, min(c, r)-max(a, l))*max(0, min(d, bot)-max(b, t))
+            other = (r-l)*(bot-t)
+            if inter > .55*min(area, other):
                 break
         else:
-            rows.append([b])
+            kept.append((a, b, c, d, score))
+    return kept
+
+
+def predict(model, image_path, conf):
+    import cv2
+    import numpy as np
+    im = cv2.imdecode(np.fromfile(image_path, np.uint8), cv2.IMREAD_COLOR)
+    if im is None:
+        raise ValueError("无法读取页面缓存")
+    h, w = im.shape[:2]
+    side = min(w, round(h * .25))
+    offsets = [(x,y) for y in positions(h, side) for x in positions(w, side)]
+    boxes = []
+    for i in range(0, len(offsets), 4):
+        batch = offsets[i:i+4]
+        tiles = [im[y:y+side, x:x+side] for x,y in batch]
+        results = model.predict(tiles, conf=conf, imgsz=512, verbose=False, max_det=500)
+        for (x,y), result in zip(batch, results):
+            for a,b,c,d,score,_ in result.boxes.data.cpu().tolist():
+                # 内侧切边的小半个字留给相邻切片。
+                margin = side*.012
+                if ((x and a < margin) or (y and b < margin) or
+                        (x+side < w and c > side-margin) or
+                        (y+side < h and d > side-margin)):
+                    continue
+                boxes.append((round(x+a), round(y+b), round(x+c), round(y+d), round(score, 4)))
+    return suppress(boxes)
+
+
+def detect(image_path, model_path, conf=0.35, timeout=180):
+    if not available(model_path):
+        raise RuntimeError("请检查本地模型和 FOXY_YOLO_PYTHON 路径")
+    import sys
+    # 打包后源码由 spec 作为数据文件提供。
+    script = Path(__file__).with_name("chardet.py")
+    if getattr(sys, "frozen", False):
+        script = Path(sys._MEIPASS) / "foxy" / "chardet.py"
+    env = dict(os.environ, YOLO_OFFLINE="true", PYTHONUTF8="1")
+    out = subprocess.run([python_path(), str(script), str(model_path), str(conf), str(image_path)],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=timeout, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for line in reversed(out.stdout.splitlines()):
+        if out.returncode == 0 and line.startswith("FOXY_RESULT="):
+            return json.loads(line.split("=", 1)[1])
+    raise RuntimeError("模型推理失败，未修改本页。\n" + out.stderr[-500:])
+
+
+def char_boxes(image_path, model_path, conf=0.35, timeout=180):
+    return [tuple(b[:4]) for b in detect(image_path, model_path, conf, timeout)]
+
+
+def group_lines(boxes):
+    """按典型字高分行，避免小字被单独分成一行。"""
+    from statistics import median
+    rows = []
+    if not boxes:
+        return rows
+    height = median(b[3]-b[1] for b in boxes)
+    for b in sorted(boxes, key=lambda b: b[1]+b[3]):
+        if not rows or b[1]+b[3] - median(r[1]+r[3] for r in rows[-1]) > 1.35*height:
+            rows.append([])
+        rows[-1].append(b)
     for row in rows:
-        row.sort(key=lambda b: b[0])
+        row.sort(key=lambda b: b[0]+b[2])
     return rows
+
+
+if __name__ == "__main__":
+    import sys
+    os.environ["YOLO_OFFLINE"] = "true"
+    from ultralytics import YOLO
+    model = YOLO(sys.argv[1])
+    if model.task != "detect" or len(model.names) != 1:
+        raise ValueError("请选择单类别字框检测模型")
+    for path in sys.argv[3:]:
+        print("FOXY_RESULT=" + json.dumps(predict(model, path, float(sys.argv[2]))), flush=True)

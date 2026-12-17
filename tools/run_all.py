@@ -1,6 +1,8 @@
 """把 tools 下的测试全跑一遍，任何一项失败就以非零退出。"""
 import os
 import subprocess
+import shutil
+import tempfile
 import sys
 from pathlib import Path
 
@@ -14,9 +16,9 @@ TESTS = [
     "test_issues.py",
     "test_azfit.py",
     "test_align.py",
-    "test_charmodel.py",
+    "test_charmodel.py", "test_box_review.py",
     "test_en.py",
-    "test_locks.py",
+    "test_locks.py", "test_tree_dates.py",
     "test_rotate.py",
     "test_rebox.py",
     "test_export.py",
@@ -39,17 +41,37 @@ ENV = {"QT_QPA_PLATFORM": "offscreen"}
 
 
 def main() -> int:
+    # 旧用例会删除固定名字的测试目录，不能让它们继承外部 FOXY_DATA 或在仓库内运行。
+    with tempfile.TemporaryDirectory(prefix="foxy_suite_", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        shutil.copytree(HERE.parent/"foxy", root/"foxy", ignore=shutil.ignore_patterns("__pycache__"))
+        from offline_fixture import make_images
+        make_images(root/"tools"/"fixtures")
+        for p in HERE.glob("*.py"):
+            shutil.copy2(p, root/"tools"/p.name)
+        return run(root)
+
+
+def run(root):
     failed = []
     for name in TESTS:
-        p = HERE / name
+        p = root / "tools" / name
         if not p.exists():
-            print(f"跳过 {name}（不存在）")
+            failed.append(name)
+            print(f"FAIL {name}（不存在）")
             continue
         env = dict(os.environ)
-        env.update(ENV)
+        for key in ("FOXY_DATA", "FOXY_KEYS", "DASHSCOPE_API_KEY", "PYTHONPATH"):
+            env.pop(key, None)
+        env.update(ENV, TMP=str(root), TEMP=str(root))
         env["PYTHONIOENCODING"] = "utf-8"
-        r = subprocess.run([sys.executable, "-X", "utf8", str(p)], cwd=HERE.parent,
-                           capture_output=True, text=True, env=env, encoding="utf-8", errors="replace")
+        try:
+            r = subprocess.run([sys.executable, "-X", "utf8", str(p)], cwd=root, timeout=90,
+                               capture_output=True, text=True, env=env, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired:
+            failed.append(name)
+            print(f"FAIL  {name}（超时）")
+            continue
         ok = r.returncode == 0 and "ALL PASS" in (r.stdout or "")
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
         if not ok:
@@ -63,5 +85,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
