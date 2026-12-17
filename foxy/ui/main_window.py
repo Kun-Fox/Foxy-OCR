@@ -2371,7 +2371,7 @@ class MainWindow(QMainWindow):
 
     def _resync_text(self) -> None:
         """不改字框，只把右栏文字换成字框拼出来的结果。"""
-        text, positions, _ = build_text(self.chars)
+        text, positions, self.line_starts = build_text(self.chars)
         self.cur_positions = positions
         cur = self.text.textCursor().position()
         self.text.blockSignals(True)
@@ -3920,6 +3920,33 @@ class MainWindow(QMainWindow):
             parts.append(d)
         self.chars[idx:idx + 1] = parts
 
+    def _library_resolved(self, change, undo):
+        pid, idx = change["pid"], change["idx"]
+        # 旧快照中的同一待识别字也同步更新，避免撤销拖框时把正文改回 △。
+        if undo:
+            for slot, previous in change.get("history", []):
+                slot.clear()
+                slot.update(previous)
+        else:
+            change["history"] = []
+            before = change["before"]
+            current = db.load_page(pid)["chars"]
+            for page_id, chars, _, _ in self._undo + self._redo:
+                if page_id != pid or len(chars) != len(current):
+                    continue
+                slot = chars[idx]
+                if (slot["t"], slot.get("st")) == (before["t"], before.get("st")):
+                    change["history"].append((slot, dict(slot)))
+                    slot.update(t=change["text"], st="fixed", orig=current[idx]["orig"])
+        if self.cur_page and self.cur_page["id"] == pid:
+            self.cur_page = db.load_page(pid)
+            self.chars = self.cur_page["chars"]
+            self._resync_text()
+            self.image.set_chars(self.chars)
+            self._update_page_stats()
+            self._update_page_label()
+        self.refresh_pending()
+
     def show_library_window(self) -> None:
         """字库是独立窗口：按拼音排序、能删、双击跳回原页。"""
         from .library import LibraryDialog
@@ -3928,6 +3955,7 @@ class MainWindow(QMainWindow):
             self.save_now()
         dlg = LibraryDialog(self)
         dlg.on_jump = lambda pid, idx: self.jump_to(pid, idx)
+        dlg.on_resolved = self._library_resolved
         dlg.exec()
 
     def save_current_char_confirm(self, idx: int) -> None:

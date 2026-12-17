@@ -264,6 +264,88 @@ def pending_chars():
                 yield p["id"], p["page_no"], i, c
 
 
+def valid_reading(text: str) -> bool:
+    return (text.isprintable() and text.strip() == text and text not in ("△", "▢")
+            and (len(text) == 1 or (text.isascii() and text.isalpha())))
+
+
+def resolve_pending(pid, idx, expected, text, *, allow_locked=False):
+    """仅替换预览过的待识别记录。正文、样本和修改历史一次提交。"""
+    from . import pipeline
+    from .config import CROP_DIR
+
+    if not valid_reading(text):
+        raise ValueError("请输入一个字或一个英文单词。")
+    if expected["text_locked"] and not allow_locked:
+        raise ValueError("正文已锁定，请确认本次单字回填。")
+    chars = [dict(c) for c in expected["chars"]]
+    if not 0 <= idx < len(chars):
+        raise ValueError("待识别位置已变更，请重新选择。")
+    c = chars[idx]
+    before = c["t"]
+    if c.get("st") in ("deleted", "figure") or (before != "△" and c.get("st") != "unknown"):
+        raise ValueError("这个字已不在待识别列表中。")
+    c.update(orig=c.get("orig") or before, t=text, st="fixed")
+    cid = uuid.uuid4().hex
+    path = CROP_DIR / f"{cid}.jpg"
+    revision = now()
+    crop = ""
+    try:
+        if not c.get("yolo_missing") and c["x1"]-c["x0"] >= 3 and c["y1"]-c["y0"] >= 3:
+            crop = pipeline.crop_char(str(pipeline.page_image_path(pid)), c, str(path))
+        phash = pipeline.dhash(crop) if crop else ""
+        with _lock, conn() as con:
+            live = load_page(pid)
+            if not live or live["chars"] != expected["chars"]:
+                raise ValueError("原页已变更，请刷新后重新选择。")
+            updated = con.execute(
+                "UPDATE pages SET chars_json=?, updated_at=? WHERE id=? AND updated_at=? AND text_locked=?",
+                (json.dumps(chars, ensure_ascii=False), revision, pid, expected["updated_at"], expected["text_locked"]))
+            if updated.rowcount != 1 or expected["id"] != pid:
+                raise ValueError("原页已变更，请刷新后重新选择。")
+            pending = con.execute("SELECT * FROM char_lib WHERE page_id=? AND char_idx=? "
+                                  "AND source='pending' AND ch='△'", (pid, idx)).fetchall()
+            con.execute("DELETE FROM char_lib WHERE page_id=? AND char_idx=? AND source='pending' AND ch='△'",
+                        (pid, idx))
+            if crop:
+                con.execute("INSERT INTO char_lib(id,ch,crop_path,page_id,char_idx,phash,source,note,created_at) "
+                            "VALUES(?,?,?,?,?,?,?,?,?)", (cid, text, crop, pid, idx, phash, "manual", "", now()))
+            con.execute("INSERT INTO edits(id,page_id,char_idx,kind,before,after,ts) VALUES(?,?,?,?,?,?,?)",
+                        (uid(), pid, idx, "fix", before, text, now()))
+    except Exception:
+        if crop:
+            path.unlink(missing_ok=True)
+        raise
+    return dict(pid=pid, idx=idx, revision=revision, pending=pending, cid=cid,
+                crop=crop, before=expected["chars"][idx], text=text)
+
+
+def undo_pending(change):
+    """仅撤销刚回填的这一处，拒绝覆盖其后保存的页面。"""
+    pid, idx = change["pid"], change["idx"]
+    with _lock, conn() as con:
+        page = load_page(pid)
+        if not page or page["updated_at"] != change["revision"]:
+            raise ValueError("原页已变更，无法安全撤销。")
+        chars = page["chars"]
+        chars[idx] = change["before"]
+        updated = con.execute("UPDATE pages SET chars_json=?, updated_at=? WHERE id=? AND updated_at=?",
+                              (json.dumps(chars, ensure_ascii=False), now(), pid, change["revision"]))
+        if updated.rowcount != 1:
+            raise ValueError("原页已变更，无法安全撤销。")
+        con.execute("DELETE FROM char_lib WHERE id=? AND page_id=?", (change["cid"], pid))
+        for row in change["pending"]:
+            con.execute("INSERT INTO char_lib(id,ch,crop_path,page_id,char_idx,phash,source,note,created_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", tuple(row))
+        con.execute("INSERT INTO edits(id,page_id,char_idx,kind,before,after,ts) VALUES(?,?,?,?,?,?,?)",
+                    (uid(), pid, idx, "fix", change["text"], chars[idx]["t"], now()))
+    if change["crop"]:
+        try:
+            Path(change["crop"]).unlink(missing_ok=True)
+        except OSError:
+            pass  # 数据库已经恢复，孤立文件不参与检索
+
+
 def unknown_chars(book_id: str) -> list[dict]:
     """整本里所有“待确认”的字，供字库自动补全用。"""
     out = []

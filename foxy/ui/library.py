@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QSplitter, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -43,6 +43,59 @@ def _initial(ch: str) -> str:
     return c if "A" <= c <= "Z" else "#"
 
 
+class ReadingDialog(QDialog):
+    """在字库中核对局部笔迹和前后文。"""
+    def __init__(self, parent, page, idx, icon):
+        super().__init__(parent)
+        self.setWindowTitle("认字并回填")
+        self.setMinimumWidth(380)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        book = db.one("SELECT title FROM books WHERE id=?", (page["book_id"],))
+        title = QLabel()
+        title.setTextFormat(Qt.PlainText)
+        title.setText(f"{book['title'] if book else ''}  ·  第 {page['page_no']} 页  ·  第 {idx+1} 个字位")
+        layout.addWidget(title)
+        preview = QLabel("没有可用字图，仅回填正文")
+        preview.setAlignment(Qt.AlignCenter)
+        if not icon.isNull():
+            preview.setPixmap(icon.pixmap(180, 180))
+        layout.addWidget(preview)
+        chars = page["chars"]
+        left = "".join(c["t"] for c in chars[max(0, idx-12):idx])
+        right = "".join(c["t"] for c in chars[idx+1:idx+13])
+        context = QLabel()
+        context.setTextFormat(Qt.PlainText)
+        context.setWordWrap(True)
+        context.setAlignment(Qt.AlignCenter)
+        context.setText(f"{left}【{chars[idx]['t']}】{right}")
+        layout.addWidget(context)
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText("输入一个字或一个英文单词")
+        layout.addWidget(self.entry)
+        self.allow = QCheckBox("正文已锁定，允许仅回填这一处并保持锁定")
+        self.allow.setVisible(bool(page["text_locked"]))
+        layout.addWidget(self.allow)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.apply = QPushButton("回填正文" if icon.isNull() else "回填正文并入库")
+        self.apply.setDefault(True)
+        self.apply.clicked.connect(self.accept)
+        buttons.addWidget(self.apply)
+        layout.addLayout(buttons)
+
+        def validate():
+            self.apply.setEnabled(db.valid_reading(self.entry.text().strip())
+                                  and (not page["text_locked"] or self.allow.isChecked()))
+        self.entry.textChanged.connect(validate)
+        self.allow.toggled.connect(validate)
+        validate()
+        self.entry.setFocus()
+
+
 class LibraryDialog(QDialog):
     """双击一条跳回原页；Delete 只删这一张字图，不动页面上的字。"""
 
@@ -51,6 +104,7 @@ class LibraryDialog(QDialog):
         self.setWindowTitle("字库")
         self.resize(980, 660)
         self.on_jump = None
+        self.on_resolved = None
         self._counts: dict[str, int] = {}
         self._offset = 0
         self._sel: tuple[str, str] = ("all", "")
@@ -99,7 +153,21 @@ class LibraryDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(split, 1)
-        layout.addWidget(self.tip)
+        footer = QHBoxLayout()
+        footer.addWidget(self.tip, 1)
+        self.last_fill = None
+        self.undo_fill = QPushButton("撤销上次回填")
+        self.undo_fill.setAutoDefault(False)
+        self.undo_fill.hide()
+        self.undo_fill.clicked.connect(self._undo_fill)
+        footer.addWidget(self.undo_fill)
+        self.resolve_btn = QPushButton("认字并回填…")
+        self.resolve_btn.setAutoDefault(False)
+        self.resolve_btn.clicked.connect(lambda: self._resolve(self.list.currentItem()))
+        self.list.itemSelectionChanged.connect(lambda: self.resolve_btn.setEnabled(
+            any(it.data(Qt.UserRole) for it in self.list.selectedItems())))
+        footer.addWidget(self.resolve_btn)
+        layout.addLayout(footer)
 
         btn_find.clicked.connect(self.reload)
         self.edit.returnPressed.connect(self.reload)
@@ -156,6 +224,8 @@ class LibraryDialog(QDialog):
         self._sel = tuple(it.data(0, Qt.UserRole)) if it else ("all", "")
         self._offset = 0
         # 「全部」「字母」只是索引，不进网格：没点具体某个字之前一张图都不解码。
+        self.resolve_btn.setVisible(self._sel[0] == "pending")
+        self.resolve_btn.setEnabled(False)
         if self._sel[0] == "pending":
             self.list.clear()
             self._more = False
@@ -222,7 +292,7 @@ class LibraryDialog(QDialog):
         self._more = self._offset < len(self.pending)
         if self._more:
             self.list.addItem(LOAD_MORE)
-        self.tip.setText(f"待识别 {len(self.pending)} 字 · 双击回原页比对，改成正确的字后自动移出")
+        self.tip.setText(f"待识别 {len(self.pending)} 字 · 选中字图后可直接回填，双击回原页")
 
     def _load_more(self) -> None:
         if self._more:
@@ -246,6 +316,57 @@ class LibraryDialog(QDialog):
             self.accept()
             self.on_jump(pid, idx)
 
+    def _resolve(self, item):
+        if self._sel[0] != "pending" or not item or not item.data(Qt.UserRole):
+            return
+        row = self.list.row(item)
+        pid, number, idx, expected = self.pending[row]
+        page = db.load_page(pid)
+        if not page or idx >= len(page["chars"]) or page["chars"][idx] != expected:
+            self.reload()
+            self.tree.setCurrentItem(self.tree.topLevelItem(1))
+            self.tip.setText("原页已变更，请重新选择待识别字。")
+            return
+        dlg = ReadingDialog(self, page, idx, item.icon())
+        if not dlg.exec():
+            return
+        text = dlg.entry.text().strip()
+        try:
+            change = db.resolve_pending(pid, idx, page, text, allow_locked=dlg.allow.isChecked())
+        except Exception as exc:
+            QMessageBox.warning(self, "未回填", str(exc))
+            self.reload()
+            self.tree.setCurrentItem(self.tree.topLevelItem(1))
+            return
+        self.last_fill = change
+        self.undo_fill.show()
+        if self.on_resolved:
+            self.on_resolved(change, False)
+        self.reload()
+        self.tree.setCurrentItem(self.tree.topLevelItem(1))
+        while self._more and row >= self._offset:
+            self._load_more()
+        if self.pending:
+            self.list.setCurrentRow(min(row, len(self.pending)-1))
+        result = "字图已入库" if change["crop"] else "缺少字图，仅更新正文"
+        self.tip.setText(f"已将「{text}」回填到第 {number} 页 · {result} · 剩余 {len(self.pending)} 字")
+
+    def _undo_fill(self):
+        if not self.last_fill:
+            return
+        try:
+            db.undo_pending(self.last_fill)
+        except ValueError as exc:
+            QMessageBox.warning(self, "未撤销", str(exc))
+            return
+        if self.on_resolved:
+            self.on_resolved(self.last_fill, True)
+        self.last_fill = None
+        self.undo_fill.hide()
+        self.reload()
+        self.tree.setCurrentItem(self.tree.topLevelItem(1))
+        self.tip.setText("已撤销回填，原字已恢复到待识别列表。")
+
     def _menu(self, pos) -> None:
         item = self.list.itemAt(pos)
         if not item or item.text() == LOAD_MORE:
@@ -253,10 +374,13 @@ class LibraryDialog(QDialog):
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
+        fill = menu.addAction("认字并回填…") if self._sel[0] == "pending" else None
         act_jump = menu.addAction("跳回这一页")
         act_del = menu.addAction("删除这张字图") if self._sel[0] != "pending" else None
         chosen = menu.exec(self.list.mapToGlobal(pos))
-        if chosen is act_jump:
+        if fill and chosen is fill:
+            self._resolve(item)
+        elif chosen is act_jump:
             self._jump(item)
         elif act_del and chosen is act_del:
             self._delete(item)
